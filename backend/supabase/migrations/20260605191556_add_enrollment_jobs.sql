@@ -1,3 +1,5 @@
+set search_path = public, extensions;
+
 create table enrollment_jobs (
   id           uuid primary key default uuid_generate_v4(),
   device_id    uuid not null references devices(id) on delete restrict,

@@ -1,3 +1,5 @@
+set search_path = public, extensions;
+
 create table holidays (
   id         uuid primary key default uuid_generate_v4(),
   date       date not null unique,

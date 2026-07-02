@@ -1,5 +1,10 @@
 create extension if not exists "uuid-ossp";
 
+-- Cloud projects pre-install uuid-ossp into the "extensions" schema rather than
+-- "public" (local dev installs it into "public"), so uuid_generate_v4() below
+-- would otherwise be unresolvable on a fresh cloud project.
+set search_path = public, extensions;
+
 create table academic (
   id      uuid primary key default uuid_generate_v4(),
   term    text not null check (term in ('Term 1', 'Term 2', 'Term 3')),

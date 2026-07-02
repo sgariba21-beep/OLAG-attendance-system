@@ -9,7 +9,7 @@
 /* ========= CONFIG - EDIT THESE ========== */
 
 // Central Apps Script endpoint (single router web app)
-const char* SUPABASE_URL = "https://graduates-enter-ones-fingers.trycloudflare.com/functions/v1/log-attendance";
+const char* SUPABASE_URL = "https://tvlbcknirasvtwkikkpf.supabase.co/functions/v1/log-attendance";
 
 // Shared secret sent on every request to Supabase edge functions as X-Device-Secret.
 // Must match DEVICE_SHARED_SECRET in supabase/functions/.env (local) or supabase secrets (prod).
@@ -17,8 +17,8 @@ const char* SUPABASE_URL = "https://graduates-enter-ones-fingers.trycloudflare.c
 #include "secrets.h"
 
 // Supabase enrollment edge functions
-const char* ENROLL_GET_URL = "https://graduates-enter-ones-fingers.trycloudflare.com/functions/v1/get-enrollment-job";
-const char* ENROLL_UPD_URL = "https://graduates-enter-ones-fingers.trycloudflare.com/functions/v1/update-enrollment-job";
+const char* ENROLL_GET_URL = "https://tvlbcknirasvtwkikkpf.supabase.co/functions/v1/get-enrollment-job";
+const char* ENROLL_UPD_URL = "https://tvlbcknirasvtwkikkpf.supabase.co/functions/v1/update-enrollment-job";
 
 // Device identity / class
 #define SYSTEM_TYPE        "OLAG"   
@@ -28,7 +28,7 @@ String CLASS_NAME = "";
 
 /* ========= OTA CONFIG ========= */
 #define FIRMWARE_VERSION     "1.1.5"           // increment this on each flash
-#define OTA_REPO_API         "https://api.github.com/repos/sgariba21-beep/esp32-attendance-device/releases/latest"
+#define OTA_REPO_API         "https://api.github.com/repos/sgariba21-beep/OLAG-attendance-system/releases/latest"
 /* ============================== */
 
 /* Fingerprint UART pins (change to your wiring) */
