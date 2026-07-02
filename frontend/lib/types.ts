@@ -21,6 +21,8 @@ export type AttendanceRecord = {
   } | null
 }
 
+export type SummaryAttendanceRecord = Omit<AttendanceRecord, 'id' | 'date' | 'time' | 'scan_id'>
+
 export type Student = {
   id: string
   sid: string

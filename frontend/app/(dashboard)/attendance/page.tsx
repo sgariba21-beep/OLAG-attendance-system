@@ -2,7 +2,7 @@ import { createAdminClient } from '@/lib/supabase/server'
 import { requireRole } from '@/lib/supabase/dal'
 import { AttendanceView } from './_components/attendance-view'
 import { RealtimeRefresh } from '@/components/realtime-refresh'
-import type { AttendanceRecord, Device, AcademicTerm } from '@/lib/types'
+import type { AttendanceRecord, SummaryAttendanceRecord, Device, AcademicTerm } from '@/lib/types'
 
 const PAGE_SIZE = 50
 
@@ -74,7 +74,24 @@ export default async function AttendancePage({
   if (studentIds.length > 0) query = query.in('sid', studentIds)
   if (effectiveDeviceIds.length > 0) query = query.in('device_id', effectiveDeviceIds)
 
-  const { data: records, count } = await query
+  // Unpaginated, same filters — the Summary tab needs totals across every matching
+  // record, not just the current page of 50.
+  let summaryQuery = supabase
+    .from('attendance')
+    .select(`
+      status,
+      student:sid(id, fullname, sid),
+      academic:academic_id(id, term, year),
+      device:device_id(id, form, class)
+    `)
+
+  if (fromDate) summaryQuery = summaryQuery.gte('date', fromDate)
+  if (toDate) summaryQuery = summaryQuery.lte('date', toDate)
+  if (termId) summaryQuery = summaryQuery.eq('academic_id', termId)
+  if (studentIds.length > 0) summaryQuery = summaryQuery.in('sid', studentIds)
+  if (effectiveDeviceIds.length > 0) summaryQuery = summaryQuery.in('device_id', effectiveDeviceIds)
+
+  const [{ data: records, count }, { data: summaryRecords }] = await Promise.all([query, summaryQuery])
 
   // Teachers only see students from their class
   const allStudents = studentsRes.data ?? []
@@ -87,6 +104,7 @@ export default async function AttendancePage({
       <RealtimeRefresh />
       <AttendanceView
         records={(records ?? []) as unknown as AttendanceRecord[]}
+        summaryRecords={(summaryRecords ?? []) as unknown as SummaryAttendanceRecord[]}
         students={visibleStudents}
         devices={allDevices}
         academic={(academicRes.data ?? []) as AcademicTerm[]}
