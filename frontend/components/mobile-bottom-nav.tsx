@@ -18,18 +18,20 @@ import {
   X,
 } from 'lucide-react'
 
-const primaryNav = [
+type NavItem = { href: string; label: string; icon: React.ElementType; roles: UserRole[] }
+
+const primaryNav: NavItem[] = [
   { href: '/attendance', label: 'Attendance', icon: CalendarDays, roles: ['super_admin', 'admin', 'teacher'] },
   { href: '/students',   label: 'Students',   icon: Users,        roles: ['super_admin', 'admin', 'teacher'] },
   { href: '/devices',    label: 'Devices',    icon: Cpu,          roles: ['super_admin']                    },
   { href: '/academic',   label: 'Academic',   icon: BookOpen,     roles: ['super_admin', 'admin']            },
-] satisfies { href: string; label: string; icon: React.ElementType; roles: UserRole[] }[]
+]
 
-const moreNav = [
+const moreNav: NavItem[] = [
   { href: '/enrollment', label: 'Enrollment', icon: ClipboardList, roles: ['super_admin']           },
   { href: '/promotion',  label: 'Promotion',  icon: ArrowUpCircle, roles: ['super_admin', 'admin']  },
   { href: '/users',      label: 'Accounts',   icon: ShieldCheck,   roles: ['super_admin']           },
-] satisfies { href: string; label: string; icon: React.ElementType; roles: UserRole[] }[]
+]
 
 export function MobileBottomNav({ role }: { role: UserRole }) {
   const pathname = usePathname()

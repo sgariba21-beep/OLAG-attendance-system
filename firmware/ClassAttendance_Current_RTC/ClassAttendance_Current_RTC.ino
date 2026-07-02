@@ -13,7 +13,8 @@ const char* SUPABASE_URL = "https://graduates-enter-ones-fingers.trycloudflare.c
 
 // Shared secret sent on every request to Supabase edge functions as X-Device-Secret.
 // Must match DEVICE_SHARED_SECRET in supabase/functions/.env (local) or supabase secrets (prod).
-const char* DEVICE_SECRET = "olag-dev-secret-2026";
+// Defined in the gitignored secrets.h (see secrets.example.h for the template).
+#include "secrets.h"
 
 // Supabase enrollment edge functions
 const char* ENROLL_GET_URL = "https://graduates-enter-ones-fingers.trycloudflare.com/functions/v1/get-enrollment-job";
@@ -88,6 +89,7 @@ String CLASS_NAME = "";
 #include <DNSServer.h>
 #include "esp_task_wdt.h"
 #include <Update.h>
+#include "certs.h"
 
 /* FreeRTOS primitives */
 #include "freertos/FreeRTOS.h"
@@ -577,7 +579,7 @@ bool postJSONToUrl(const String &jsonPayload, const char* targetUrl, int &outHtt
 
   for (int attempt = 1; attempt <= POST_MAX_RETRIES; ++attempt) {
     WiFiClientSecure client;
-    client.setInsecure();
+    client.setCACert(ROOT_CA_BUNDLE);
     HTTPClient http;
     http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
     http.setTimeout(20000);
@@ -617,6 +619,24 @@ bool postJSONToUrl(const String &jsonPayload, const char* targetUrl, int &outHtt
   return false;
 }
 
+String jsonEscape(const String &s) {
+  String out;
+  for (size_t i = 0; i < s.length(); i++) {
+    char c = s[i];
+    switch (c) {
+      case '"':  out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\n': out += "\\n";  break;
+      case '\r': out += "\\r";  break;
+      case '\t': out += "\\t";  break;
+      default:
+        if ((unsigned char)c < 0x20) { char b[7]; sprintf(b, "\\u%04x", c); out += b; }
+        else out += c;
+    }
+  }
+  return out;
+}
+
 String urlEncode(const String &str) {
   String encoded="";
   char c;
@@ -643,7 +663,7 @@ bool sendGETFallback(const String &studentId, const String &date, const String &
   if (date.length())      url += "&date=" + urlEncode(date);
   if (ts.length())        url += "&ts=" + urlEncode(ts);
 
-  WiFiClientSecure client; client.setInsecure();
+  WiFiClientSecure client; client.setCACert(ROOT_CA_BUNDLE);
   HTTPClient http;
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   http.setTimeout(20000);
@@ -1196,7 +1216,7 @@ void checkAndApplyOTA() {
   // === Scope 1: API call — freed completely before download begins ===
   {
     WiFiClientSecure apiClient;
-    apiClient.setInsecure();
+    apiClient.setCACert(ROOT_CA_BUNDLE);
     HTTPClient http;
     http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
     http.setTimeout(15000);
@@ -1265,7 +1285,7 @@ void checkAndApplyOTA() {
   // === Scope 2: Redirect resolution ===
   {
     WiFiClientSecure redirectClient;
-    redirectClient.setInsecure();
+    redirectClient.setCACert(ROOT_CA_BUNDLE);
     HTTPClient redirectHttp;
     redirectHttp.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
     redirectHttp.setTimeout(15000);
@@ -1287,7 +1307,7 @@ void checkAndApplyOTA() {
   // === Scope 3: Binary download and flash ===
   {
     WiFiClientSecure binClient;
-    binClient.setInsecure();
+    binClient.setCACert(ROOT_CA_BUNDLE);
     HTTPClient binHttp;
     binHttp.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
     binHttp.setTimeout(60000);
@@ -1465,7 +1485,7 @@ void EnrollmentTask(void *pvParameters) {
   for (;;) {
     if (WiFi.status() == WL_CONNECTED && CLASS_NAME.length() > 0) {
       Serial.println("EnrollmentTask: polling for enrollment job...");
-      String payload = "{\"class_name\":\"" + CLASS_NAME + "\"}";
+      String payload = "{\"class_name\":\"" + jsonEscape(CLASS_NAME) + "\"}";
       int code = 0; String body = "";
       postJSONToUrl(payload, ENROLL_GET_URL, code, body);
       Serial.printf("EnrollmentTask: HTTP %d body=%s\n", code, body.c_str());
@@ -1640,7 +1660,7 @@ void FingerprintTask(void *pvParameters) {
             String scanId = makeScanId(studentId);
             String studentName = fidMapName[fid];
             String ts = getRTCTimestamp();
-            String payload = "{\"type\":\"student\",\"sid\":\"" + studentId + "\",\"scan_id\":\"" + scanId + "\",\"timestamp\":\"" + ts + "\"}";
+            String payload = "{\"type\":\"student\",\"sid\":\"" + jsonEscape(studentId) + "\",\"scan_id\":\"" + jsonEscape(scanId) + "\",\"timestamp\":\"" + jsonEscape(ts) + "\"}";
             vTaskDelay(feedbackDuration / portTICK_PERIOD_MS);
             showReadyState();
             sendOrQueuePayload(payload);

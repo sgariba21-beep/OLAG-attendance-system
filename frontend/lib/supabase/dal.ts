@@ -20,8 +20,12 @@ export const verifySession = cache(async () => {
     .eq('id', user!.id)
     .single()
 
-  const role = (profile?.role ?? 'teacher') as UserRole
-  const assignedClass = profile?.assigned_class as string | null ?? null
+  if (!profile || !profile.role) {
+    redirect('/unauthorized')
+  }
+
+  const role = profile.role as UserRole
+  const assignedClass = profile.assigned_class as string | null ?? null
 
   return { user: user!, role, assignedClass }
 })
