@@ -206,7 +206,6 @@ export function AttendanceView({ records, summaryRecords, students, devices, aca
   }
 
   const hasFilters = fromDate || toDate || termId || studentIds.length > 0 || deviceIds.length > 0
-  const summaryByStudent = studentIds.length > 0
   const summary = buildSummary(summaryRecords)
   const studentSummary = buildStudentSummary(summaryRecords)
   const totalPages = Math.ceil(totalCount / pageSize)
@@ -340,6 +339,7 @@ export function AttendanceView({ records, summaryRecords, students, devices, aca
         <TabsList>
           <TabsTrigger value="records">Records ({totalCount.toLocaleString()})</TabsTrigger>
           <TabsTrigger value="summary">Summary</TabsTrigger>
+          <TabsTrigger value="by-student">By Student</TabsTrigger>
         </TabsList>
 
         <TabsContent value="records" className="mt-4 space-y-3">
@@ -400,49 +400,7 @@ export function AttendanceView({ records, summaryRecords, students, devices, aca
         </TabsContent>
 
         <TabsContent value="summary" className="mt-4">
-          {summaryByStudent ? (
-            studentSummary.length === 0 ? (
-              <EmptyState
-                icon={CalendarDays}
-                message="No data to summarise. Add attendance records first."
-              />
-            ) : (
-              <div className="rounded-xl border overflow-x-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Student</TableHead>
-                      <TableHead>ID</TableHead>
-                      <TableHead className="text-right">Attendance %</TableHead>
-                      <TableHead className="text-right">Present</TableHead>
-                      <TableHead className="text-right">Absent</TableHead>
-                      <TableHead className="text-right">Total</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {studentSummary.map((row) => (
-                      <TableRow key={row.key}>
-                        <TableCell>{row.fullname}</TableCell>
-                        <TableCell className="font-mono tabular-nums text-muted-foreground text-xs">
-                          {row.sid}
-                        </TableCell>
-                        <TableCell className="text-right font-medium tabular-nums">
-                          {row.total > 0 ? `${Math.round((row.present / row.total) * 100)}%` : '—'}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums text-success-foreground font-medium">
-                          {row.present}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums text-destructive font-medium">
-                          {row.absent}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">{row.total}</TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
-            )
-          ) : summary.length === 0 ? (
+          {summary.length === 0 ? (
             <EmptyState
               icon={CalendarDays}
               message="No data to summarise. Add attendance records first."
@@ -467,6 +425,50 @@ export function AttendanceView({ records, summaryRecords, students, devices, aca
                       <TableCell>{row.classLabel}</TableCell>
                       <TableCell>{row.term}</TableCell>
                       <TableCell>{row.year}</TableCell>
+                      <TableCell className="text-right font-medium tabular-nums">
+                        {row.total > 0 ? `${Math.round((row.present / row.total) * 100)}%` : '—'}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums text-success-foreground font-medium">
+                        {row.present}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums text-destructive font-medium">
+                        {row.absent}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">{row.total}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </TabsContent>
+
+        <TabsContent value="by-student" className="mt-4">
+          {studentSummary.length === 0 ? (
+            <EmptyState
+              icon={CalendarDays}
+              message="No data to summarise. Add attendance records first."
+            />
+          ) : (
+            <div className="rounded-xl border overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Student</TableHead>
+                    <TableHead>ID</TableHead>
+                    <TableHead className="text-right">Attendance %</TableHead>
+                    <TableHead className="text-right">Present</TableHead>
+                    <TableHead className="text-right">Absent</TableHead>
+                    <TableHead className="text-right">Total</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {studentSummary.map((row) => (
+                    <TableRow key={row.key}>
+                      <TableCell>{row.fullname}</TableCell>
+                      <TableCell className="font-mono tabular-nums text-muted-foreground text-xs">
+                        {row.sid}
+                      </TableCell>
                       <TableCell className="text-right font-medium tabular-nums">
                         {row.total > 0 ? `${Math.round((row.present / row.total) * 100)}%` : '—'}
                       </TableCell>
