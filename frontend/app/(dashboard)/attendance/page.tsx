@@ -17,6 +17,7 @@ export default async function AttendancePage({
   const fromDate = typeof params.from === 'string' ? params.from : undefined
   const toDate = typeof params.to === 'string' ? params.to : undefined
   const termId = typeof params.term === 'string' ? params.term : undefined
+  const status = params.status === 'present' || params.status === 'absent' ? params.status : undefined
   const studentIds = typeof params.students === 'string'
     ? params.students.split(',').filter(Boolean)
     : []
@@ -71,6 +72,7 @@ export default async function AttendancePage({
   if (fromDate) query = query.gte('date', fromDate)
   if (toDate) query = query.lte('date', toDate)
   if (termId) query = query.eq('academic_id', termId)
+  if (status) query = query.eq('status', status)
   if (studentIds.length > 0) query = query.in('sid', studentIds)
   if (effectiveDeviceIds.length > 0) query = query.in('device_id', effectiveDeviceIds)
 
@@ -88,6 +90,7 @@ export default async function AttendancePage({
   if (fromDate) summaryQuery = summaryQuery.gte('date', fromDate)
   if (toDate) summaryQuery = summaryQuery.lte('date', toDate)
   if (termId) summaryQuery = summaryQuery.eq('academic_id', termId)
+  if (status) summaryQuery = summaryQuery.eq('status', status)
   if (studentIds.length > 0) summaryQuery = summaryQuery.in('sid', studentIds)
   if (effectiveDeviceIds.length > 0) summaryQuery = summaryQuery.in('device_id', effectiveDeviceIds)
 
@@ -108,7 +111,7 @@ export default async function AttendancePage({
         students={visibleStudents}
         devices={allDevices}
         academic={(academicRes.data ?? []) as AcademicTerm[]}
-        filters={{ fromDate, toDate, termId, studentIds, deviceIds }}
+        filters={{ fromDate, toDate, termId, status, studentIds, deviceIds }}
         page={page}
         pageSize={PAGE_SIZE}
         totalCount={count ?? 0}

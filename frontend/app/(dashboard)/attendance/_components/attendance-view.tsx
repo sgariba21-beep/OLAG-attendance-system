@@ -30,6 +30,7 @@ type Filters = {
   fromDate?: string
   toDate?: string
   termId?: string
+  status?: string
   studentIds: string[]
   deviceIds: string[]
 }
@@ -150,15 +151,17 @@ export function AttendanceView({ records, summaryRecords, students, devices, aca
   const [fromDate, setFromDate] = useState(filters.fromDate ?? '')
   const [toDate, setToDate] = useState(filters.toDate ?? '')
   const [termId, setTermId] = useState(filters.termId ?? '')
+  const [status, setStatus] = useState(filters.status ?? '')
   const [studentIds, setStudentIds] = useState<string[]>(filters.studentIds)
   const [deviceIds, setDeviceIds] = useState<string[]>(filters.deviceIds)
 
   const buildParams = useCallback(
-    (overrides: Partial<{ from: string; to: string; term: string; students: string[]; classes: string[]; page: number }>) => {
+    (overrides: Partial<{ from: string; to: string; term: string; status: string; students: string[]; classes: string[]; page: number }>) => {
       const current = {
         from: fromDate,
         to: toDate,
         term: termId,
+        status,
         students: studentIds,
         classes: deviceIds,
         page: 1,
@@ -168,16 +171,17 @@ export function AttendanceView({ records, summaryRecords, students, devices, aca
       if (current.from) params.set('from', current.from)
       if (current.to) params.set('to', current.to)
       if (current.term) params.set('term', current.term)
+      if (current.status) params.set('status', current.status)
       if (current.students.length) params.set('students', current.students.join(','))
       if (current.classes.length) params.set('classes', current.classes.join(','))
       if (current.page > 1) params.set('page', current.page.toString())
       return params.toString()
     },
-    [fromDate, toDate, termId, studentIds, deviceIds]
+    [fromDate, toDate, termId, status, studentIds, deviceIds]
   )
 
   const applyFilters = useCallback(
-    (overrides: Partial<{ from: string; to: string; term: string; students: string[]; classes: string[] }>) => {
+    (overrides: Partial<{ from: string; to: string; term: string; status: string; students: string[]; classes: string[] }>) => {
       startTransition(() => {
         router.push(`${pathname}?${buildParams(overrides)}`)
       })
@@ -198,6 +202,7 @@ export function AttendanceView({ records, summaryRecords, students, devices, aca
     setFromDate('')
     setToDate('')
     setTermId('')
+    setStatus('')
     setStudentIds([])
     setDeviceIds([])
     startTransition(() => {
@@ -205,7 +210,7 @@ export function AttendanceView({ records, summaryRecords, students, devices, aca
     })
   }
 
-  const hasFilters = fromDate || toDate || termId || studentIds.length > 0 || deviceIds.length > 0
+  const hasFilters = fromDate || toDate || termId || status || studentIds.length > 0 || deviceIds.length > 0
   const summary = buildSummary(summaryRecords)
   const studentSummary = buildStudentSummary(summaryRecords)
   const totalPages = Math.ceil(totalCount / pageSize)
@@ -284,6 +289,22 @@ export function AttendanceView({ records, summaryRecords, students, devices, aca
                 {a.term} {a.year}
               </option>
             ))}
+          </NativeSelect>
+        </div>
+
+        <div className="flex flex-col gap-1">
+          <Label htmlFor="status-filter" className="text-xs">Status</Label>
+          <NativeSelect
+            id="status-filter"
+            value={status}
+            onChange={(e) => {
+              setStatus(e.target.value)
+              applyFilters({ status: e.target.value })
+            }}
+          >
+            <option value="">All statuses</option>
+            <option value="present">Present</option>
+            <option value="absent">Absent</option>
           </NativeSelect>
         </div>
 
