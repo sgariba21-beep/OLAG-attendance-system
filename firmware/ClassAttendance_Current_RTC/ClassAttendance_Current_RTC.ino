@@ -27,7 +27,7 @@ String CLASS_ID   = "";
 String CLASS_NAME = "";
 
 /* ========= OTA CONFIG ========= */
-#define FIRMWARE_VERSION     "1.10.0"        // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash. 1.6.0: deleting one finger deletes THAT finger's slot. 1.7.0: won't enroll over an occupied sensor slot unless approved. 1.8.0: server-reachability + heap watchdog. 1.9.0: OTA never downgrades; boot check jittered. 1.10.0: OLED -- boot splash + idle clock screen)
+#define FIRMWARE_VERSION     "1.11.0"        // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash. 1.6.0: deleting one finger deletes THAT finger's slot. 1.7.0: won't enroll over an occupied sensor slot unless approved. 1.8.0: server-reachability + heap watchdog. 1.9.0: OTA never downgrades; boot check jittered. 1.10.0: OLED -- boot splash + idle clock screen. 1.11.0: OLED scan cards with the server's verdict)
 #define OTA_REPO_API         "https://api.github.com/repos/sgariba21-beep/OLAG-attendance-system/releases/latest"
 /* ============================== */
 
@@ -219,6 +219,24 @@ volatile bool displayWakeRequested  = false;  // any task may request; only Core
 unsigned long displayLastActivityMs = 0;
 unsigned long lastIdleRenderMs      = 0;
 
+/* Scan verdicts: a scan card shows "SCANNED" at once, then is patched in
+   place with the server's answer (PRESENT / NOT LOGGED) when flushQueue
+   (NetworkTask, Core 0) gets it. Single slot keyed by scan_id, under
+   displayMutex: flushing a backlog after an outage overwrites it over and
+   over, and FingerprintTask only picks up the one matching the scan it's
+   watching -- so old verdicts never flash up. That's the whole batch-flush
+   suppression mechanism. */
+volatile bool verdictPending  = false;
+String        verdictScanId   = "";
+String        verdictHeadline = "";
+String        verdictReason   = "";
+
+/* The scan FingerprintTask is waiting on a verdict for (Core 1 only). */
+String        pendingScanId         = "";
+String        pendingScanName       = "";
+unsigned long pendingScanStartMs    = 0;
+unsigned long pendingScanDeadlineMs = 0;  // give up after 4 s
+
 /* Forward declarations */
 void showReadyState();
 void setSensorLED(uint8_t mode, uint8_t speed, uint8_t color);
@@ -263,6 +281,9 @@ void clearDisplayState(DisplayTier tier);
 void noteDisplayActivity();
 void renderDisplayIfDirty();
 String sanitizeForDisplay(const String &s);
+void postScanVerdict(const String &entryPayload, bool ok, int httpCode, const String &body);
+void checkScanVerdict();
+String resolveScanCardName(const String &name, const String &sid);
 
 /* Watchdog thresholds (see markPostResult / NetworkTask) */
 #define NET_UNREACHABLE_FAILS   5                       // consecutive failed POSTs (link still up) => "no server"
@@ -895,6 +916,95 @@ String sanitizeForDisplay(const String &s) {
     }
   }
   return out;
+}
+
+// Name on a scan card, per OLED_NAME_DISPLAY. "none" is a deliberate privacy
+// choice and never falls back to the sid; the others fall back to the sid
+// when no name is on record. Unknown policy values show nothing.
+String resolveScanCardName(const String &name, const String &sid) {
+  String policy = OLED_NAME_DISPLAY;
+  if (policy == "none") return "";
+  if (name.length() == 0) return sid;
+  if (policy == "full") return name;
+  if (policy == "sid") return sid;
+  if (policy == "first") {
+    int sp = name.indexOf(' ');
+    return sp < 0 ? name : name.substring(0, sp);
+  }
+  if (policy == "initial_last") {
+    int sp = name.indexOf(' ');
+    if (sp < 0) return name;
+    return String(name[0]) + ". " + name.substring(name.lastIndexOf(' ') + 1);
+  }
+  return "";
+}
+
+// Core 0 (flushQueue): deposit the server's answer for a queued scan. Doesn't
+// check whether anyone is watching -- that's checkScanVerdict()'s job.
+// `ok` = 2xx; otherwise a permanent rejection (transient failures never get
+// here: they're retried, so there's no final answer yet).
+void postScanVerdict(const String &entryPayload, bool ok, int httpCode, const String &body) {
+  JsonDocument reqDoc;
+  if (deserializeJson(reqDoc, entryPayload)) return;  // we built it; shouldn't happen
+  String scanId = reqDoc["scan_id"] | "";
+  if (scanId.length() == 0) return;
+
+  String code = "", message = "";
+  JsonDocument respDoc;
+  if (!deserializeJson(respDoc, body)) {
+    code    = respDoc["code"]    | "";
+    message = respDoc["message"] | "";
+  }
+
+  String headline, reason;
+  if (ok) {
+    // "duplicate" means a present row already exists today -- still present.
+    // (The message checks cover a log-attendance deployed before the codes.)
+    if (code == "logged" || code == "duplicate" ||
+        (code.length() == 0 && (message.startsWith("Attendance logged") || message.startsWith("Duplicate")))) {
+      headline = "PRESENT";
+    } else {
+      headline = "NOT LOGGED";
+      reason = code == "weekend"     ? "Weekend"
+             : code == "holiday"     ? "Holiday"
+             : code == "before_term" ? "Before term"
+             : code == "after_term"  ? "After term"
+             :                         "";
+    }
+  } else {
+    headline = "NOT LOGGED";
+    reason = (httpCode == 404) ? "Not on roster" : "Rejected";
+  }
+
+  xSemaphoreTake(displayMutex, portMAX_DELAY);
+  verdictScanId   = scanId;
+  verdictHeadline = headline;
+  verdictReason   = reason;
+  verdictPending  = true;
+  xSemaphoreGive(displayMutex);
+}
+
+// Core 1, every loop: patch the live scan card if its verdict has arrived.
+// Both early-outs are lock-free, so this is free when nothing is pending.
+void checkScanVerdict() {
+  if (pendingScanId.length() == 0) return;
+  if ((long)(millis() - pendingScanDeadlineMs) > 0) {
+    pendingScanId = "";  // 4 s correlation window over -- stop watching
+    return;
+  }
+  xSemaphoreTake(displayMutex, portMAX_DELAY);
+  bool have = verdictPending && verdictScanId == pendingScanId;
+  String headline = verdictHeadline, reason = verdictReason;
+  if (have) verdictPending = false;
+  xSemaphoreGive(displayMutex);
+  if (!have) return;
+
+  // Keep the card up ~2.5 s from the scan in total; a late verdict still gets
+  // a full second rather than vanishing.
+  unsigned long elapsed = millis() - pendingScanStartMs;
+  unsigned long remainingMs = (elapsed < 2500) ? (2500 - elapsed) : 1000;
+  postDisplayState(TIER_INTERACTION, remainingMs, headline, pendingScanName, reason);
+  pendingScanId = "";
 }
 
 // Core 1 only (FingerprintTask, or setup() before the tasks exist).
@@ -1587,11 +1697,13 @@ void flushQueue() {
     int httpCode = 0; String body;
     if (postJSONToUrl(entry, SUPABASE_URL, httpCode, body)) {
       Serial.println("flushQueue: sent OK");
+      postScanVerdict(entry, true, httpCode, body);
       continue;
     }
     if (isPermanentScanRejection(httpCode, body)) {
       Serial.printf("flushQueue: rejected for good (code=%d). Dropping: %s\n", httpCode, entry.c_str());
       appendScanLog(getRTCTimestamp() + " | DROPPED (HTTP " + String(httpCode) + ") | " + entry);
+      postScanVerdict(entry, false, httpCode, body);
       continue;
     }
     // A retryable failure (server down, wrong secret, network) will hit the
@@ -1996,6 +2108,9 @@ void FingerprintTask(void *pvParameters) {
   const unsigned long feedbackDuration = 600; // ms (green or red hold)
 
   for (;;) {
+    // Pick up a verdict for the live scan card before rendering, so it shows
+    // in this same iteration.
+    checkScanVerdict();
     // This task owns the display. Cheap no-op unless something changed.
     renderDisplayIfDirty();
 
@@ -2109,6 +2224,15 @@ void FingerprintTask(void *pvParameters) {
       if (fidEverScanned[fid] && (nowMs - lastScanMillis[fid] < SCAN_COOLDOWN_MS)) {
           unsigned long remaining = (SCAN_COOLDOWN_MS - (nowMs - lastScanMillis[fid])) / 1000;
           Serial.printf("Cooldown: fid=%d, %lus remaining. Ignoring scan.\n", fid, remaining);
+          // Every card that doesn't start its own verdict watch cancels the
+          // previous one: a late verdict for an older scan must not
+          // overwrite this newer card.
+          pendingScanId = "";
+          postDisplayState(TIER_INTERACTION, 1500, "COOLDOWN",
+                           resolveScanCardName(fidMapName[fid], mapped), String(remaining) + "s left");
+          // Draw now, in step with the LED -- not ~600 ms later at the top of
+          // the next loop. (postDisplayState itself never draws: Core 0 calls it too.)
+          renderDisplayIfDirty();
           vTaskDelay(600 / portTICK_PERIOD_MS);
           showReadyState();
           vTaskDelay(10 / portTICK_PERIOD_MS);
@@ -2139,14 +2263,40 @@ void FingerprintTask(void *pvParameters) {
         doc["timestamp"] = ts;
         String payload;
         serializeJson(doc, payload);
+
+        // Two-phase card: "SCANNED" now, patched with the server's verdict
+        // by checkScanVerdict() if it lands within 4 s. When the device
+        // already knows no answer can come (offline / server unreachable),
+        // say "SAVED" instead of promising a confirmation.
+        String cardName = resolveScanCardName(studentName, studentId);
+        bool reachable = true; int fails = 0; unsigned long lastOk = 0;
+        getNetHealth(reachable, fails, lastOk);
+        if (WiFi.status() == WL_CONNECTED && reachable) {
+          pendingScanId = scanId;
+          pendingScanName = cardName;
+          pendingScanStartMs = millis();
+          pendingScanDeadlineMs = pendingScanStartMs + 4000;
+          postDisplayState(TIER_INTERACTION, 1500, "SCANNED", cardName, "");
+        } else {
+          pendingScanId = "";
+          postDisplayState(TIER_INTERACTION, 1500, "SAVED", cardName,
+                           WiFi.status() == WL_CONNECTED ? "No server" : "Offline");
+        }
+        renderDisplayIfDirty();
+
+        // Queue first, then hold the green LED: the POST (and so the verdict)
+        // starts ~600 ms sooner than when this came after the delay.
+        queueAndSignal(payload);
         vTaskDelay(feedbackDuration / portTICK_PERIOD_MS);
         showReadyState();
-        queueAndSignal(payload);
         appendScanLog(getRTCTimestamp() + " | fid=" + String(fid) + " | SENT_STUDENT | id=" + studentId + " | name=" + studentName);
         vTaskDelay(200 / portTICK_PERIOD_MS);
       } else {
         Serial.printf("Matched fingerID %d but no mapping configured. Ignoring.\n", fid);
         setSensorLED(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_RED);
+        pendingScanId = "";
+        postDisplayState(TIER_INTERACTION, 1500, "NOT MAPPED", "See admin", "");
+        renderDisplayIfDirty();
         vTaskDelay(feedbackDuration / portTICK_PERIOD_MS);
         showReadyState();
         appendScanLog(getRTCTimestamp() + " | fid=" + String(fid) + " | NO_MAPPING");
@@ -2159,14 +2309,20 @@ void FingerprintTask(void *pvParameters) {
       // scanned but no match: steady red for feedbackDuration, then ready color
       Serial.println("No match - showing steady red briefly");
       setSensorLED(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_RED);
+      pendingScanId = "";
+      postDisplayState(TIER_INTERACTION, 1500, "NO MATCH", "Try again", "");
+      renderDisplayIfDirty();
       vTaskDelay(feedbackDuration / portTICK_PERIOD_MS);
       showReadyState();
-      appendScanLog(getRTCTimestamp() + " | fid=" + String(fid) + " | NO_MAPPING");
+      appendScanLog(getRTCTimestamp() + " | fid=" + String(fid) + " | NO_MATCH");
       vTaskDelay(100 / portTICK_PERIOD_MS); // brief debounce
- 
+
     } else {
       // other error: show red briefly then ready color (but keep short)
       setSensorLED(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_RED);
+      pendingScanId = "";
+      postDisplayState(TIER_INTERACTION, 1500, "SCAN ERROR", "Try again", "");
+      renderDisplayIfDirty();
       vTaskDelay(200 / portTICK_PERIOD_MS);
       showReadyState();
     }

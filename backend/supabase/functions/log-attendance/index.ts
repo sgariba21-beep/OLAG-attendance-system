@@ -63,7 +63,7 @@ Deno.serve(async (req: Request) => {
     // Check 1: Skip weekends (0 = Sunday, 6 = Saturday)
     const dayOfWeek = instant.getUTCDay();
     if (dayOfWeek === 0 || dayOfWeek === 6) {
-      return json({ message: "Weekend — scan ignored" }, 200);
+      return json({ message: "Weekend — scan ignored", code: "weekend" }, 200);
     }
 
     // Check 2: Skip public holidays
@@ -74,7 +74,7 @@ Deno.serve(async (req: Request) => {
       .maybeSingle();
 
     if (holiday) {
-      return json({ message: `Holiday (${holiday.label}) — scan ignored` }, 200);
+      return json({ message: `Holiday (${holiday.label}) — scan ignored`, code: "holiday" }, 200);
     }
 
     // Look up the student by school ID
@@ -86,7 +86,7 @@ Deno.serve(async (req: Request) => {
       .single();
 
     if (studentError || !student) {
-      return json({ error: "Student not found" }, 404);
+      return json({ error: "Student not found", code: "unknown_student" }, 404);
     }
 
     // Find the currently active academic record
@@ -106,10 +106,10 @@ Deno.serve(async (req: Request) => {
 
     // Check 3: Skip if outside the active term's date range
     if (academic.start_date && date < academic.start_date) {
-      return json({ message: "Before term start — scan ignored" }, 200);
+      return json({ message: "Before term start — scan ignored", code: "before_term" }, 200);
     }
     if (academic.end_date && date > academic.end_date) {
-      return json({ message: "After term end — scan ignored" }, 200);
+      return json({ message: "After term end — scan ignored", code: "after_term" }, 200);
     }
 
     // Insert attendance record
@@ -154,19 +154,19 @@ Deno.serve(async (req: Request) => {
 
           if (updateError) {
             if (updateError.code === "23505") {
-              return json({ message: "Duplicate scan ignored" }, 200);
+              return json({ message: "Duplicate scan ignored", code: "duplicate" }, 200);
             }
             return json({ error: updateError.message }, 500);
           }
-          return json({ message: "Attendance logged (replaced absent mark)" }, 200);
+          return json({ message: "Attendance logged (replaced absent mark)", code: "logged" }, 200);
         }
 
-        return json({ message: "Duplicate scan ignored" }, 200);
+        return json({ message: "Duplicate scan ignored", code: "duplicate" }, 200);
       }
       return json({ error: insertError.message }, 500);
     }
 
-    return json({ message: "Attendance logged" }, 200);
+    return json({ message: "Attendance logged", code: "logged" }, 200);
   } catch (e) {
     return json({ error: `Internal error: ${e instanceof Error ? e.message : String(e)}` }, 500);
   }
