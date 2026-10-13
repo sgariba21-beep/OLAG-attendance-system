@@ -37,9 +37,22 @@ Deno.serve(async (req: Request) => {
     // Fetch the job to know its command before updating
     const { data: job } = await supabase
       .from("enrollment_jobs")
-      .select("command, device_id")
+      .select("command, device_id, status")
       .eq("id", id)
       .maybeSingle();
+
+    // A "clear all" wiped the sensor and the device's fid map, so none of
+    // this device's students has a finger on it any more: free their slots,
+    // except any re-enrolled after the wipe (this report may arrive late --
+    // see 20261013120100). Done BEFORE the job is marked completed, so if it
+    // fails the 500 makes the device retry with the job still open; a
+    // duplicate report for an already-completed job is skipped.
+    if (status === "completed" && job?.command === "clearall" && job.status !== "completed") {
+      const { error: resetError } = await supabase.rpc("reset_slots_after_clearall", { p_job_id: id });
+      if (resetError) {
+        return json({ error: `Slot reset failed: ${resetError.message}` }, 500);
+      }
+    }
 
     const jobUpdate: Record<string, unknown> = { status };
     // The device's failure reason goes to last_error, not note: note holds the
