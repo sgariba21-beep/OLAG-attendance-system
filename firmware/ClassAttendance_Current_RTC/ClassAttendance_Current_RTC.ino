@@ -27,7 +27,7 @@ String CLASS_ID   = "";
 String CLASS_NAME = "";
 
 /* ========= OTA CONFIG ========= */
-#define FIRMWARE_VERSION     "1.13.0"        // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash. 1.6.0: deleting one finger deletes THAT finger's slot. 1.7.0: won't enroll over an occupied sensor slot unless approved. 1.8.0: server-reachability + heap watchdog. 1.9.0: OTA never downgrades; boot check jittered. 1.10.0: OLED -- boot splash + idle clock screen. 1.11.0: OLED scan cards with the server's verdict. 1.12.0: OLED enrollment, master-confirm and setup-portal screens. 1.13.0: OLED status screens -- offline banner, OTA progress, NO SENSOR / AUTH FAIL / NO CLASS)
+#define FIRMWARE_VERSION     "1.13.1"        // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash. 1.6.0: deleting one finger deletes THAT finger's slot. 1.7.0: won't enroll over an occupied sensor slot unless approved. 1.8.0: server-reachability + heap watchdog. 1.9.0: OTA never downgrades; boot check jittered. 1.10.0: OLED -- boot splash + idle clock screen. 1.11.0: OLED scan cards with the server's verdict. 1.12.0: OLED enrollment, master-confirm and setup-portal screens. 1.13.0: OLED status screens -- offline banner, OTA progress, NO SENSOR / AUTH FAIL / NO CLASS. 1.13.1: portal can't hang on a lock held by a suspended task)
 #define OTA_REPO_API         "https://api.github.com/repos/sgariba21-beep/OLAG-attendance-system/releases/latest"
 /* ============================== */
 
@@ -454,9 +454,18 @@ function save(){
 void startCaptivePortal() {
   esp_task_wdt_delete(NULL); // remove this task from watchdog
 
-  // Suspend other tasks so they don't interfere with AP mode
+  // Suspend other tasks so they don't interfere with AP mode -- but never
+  // while one of them holds a lock the portal needs: a task suspended inside
+  // a spiffsMutex section (mid flush) would hang the portal's /log page, and
+  // one inside displayMutex would hang the portal screen's draw, forever.
+  // Holding both locks (spiffs before display, the order used everywhere)
+  // guarantees neither task is inside either section when it's suspended.
+  xSemaphoreTake(spiffsMutex, portMAX_DELAY);
+  xSemaphoreTake(displayMutex, portMAX_DELAY);
   if (hNetwork    != NULL) vTaskSuspend(hNetwork);
   if (hEnrollment != NULL) vTaskSuspend(hEnrollment);
+  xSemaphoreGive(displayMutex);
+  xSemaphoreGive(spiffsMutex);
 
   Serial.println("Starting captive portal (AP mode)...");
   WiFi.disconnect(true);
