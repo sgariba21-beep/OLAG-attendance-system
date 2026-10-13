@@ -27,7 +27,7 @@ String CLASS_ID   = "";
 String CLASS_NAME = "";
 
 /* ========= OTA CONFIG ========= */
-#define FIRMWARE_VERSION     "1.9.0"         // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash. 1.6.0: deleting one finger deletes THAT finger's slot. 1.7.0: won't enroll over an occupied sensor slot unless approved. 1.8.0: server-reachability + heap watchdog. 1.9.0: OTA never downgrades; boot check jittered)
+#define FIRMWARE_VERSION     "1.10.0"        // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash. 1.6.0: deleting one finger deletes THAT finger's slot. 1.7.0: won't enroll over an occupied sensor slot unless approved. 1.8.0: server-reachability + heap watchdog. 1.9.0: OTA never downgrades; boot check jittered. 1.10.0: OLED -- boot splash + idle clock screen)
 #define OTA_REPO_API         "https://api.github.com/repos/sgariba21-beep/OLAG-attendance-system/releases/latest"
 /* ============================== */
 
@@ -76,6 +76,22 @@ String CLASS_NAME = "";
 #define ENROLL_REPORT_QUEUE_FILE "/enroll_reports.txt"
 #define ENROLL_REPORT_MAX_BYTES  (16UL * 1024UL)
 
+/* OLED status display (optional -- the firmware runs headless if it's absent
+   or fails to init). 128x64 I2C at 0x3C on the same bus as the DS3231 (0x68).
+   Pick the panel: the two controllers are NOT interchangeable -- driving a
+   1.3" SH1106 with the SSD1306 library fills the screen with noise (the
+   SH1106 ignores horizontal-addressing mode, so only the top page updates). */
+#define OLED_PANEL_SH1106   1        // 1 = 1.3" SH1106 (lib "Adafruit SH110X"); 0 = 0.96" SSD1306 (lib "Adafruit SSD1306")
+#define OLED_ADDR           0x3C
+#define SCREEN_WIDTH        128
+#define SCREEN_HEIGHT       64
+#define DISPLAY_SLEEP_MS    (120UL * 1000UL)  // panel off after 2 min idle; any finger wakes it
+#define OLED_TZ_OFFSET_MIN  0        // local time = UTC + this (Ghana: UTC+0, no DST). The RTC keeps UTC.
+// How much of a student's name a scan card shows: "full" | "first" |
+// "initial_last" | "sid" | "none". Enrollment cards always show the full name
+// (an admin is present).
+#define OLED_NAME_DISPLAY   "first"
+
 /* ============ END CONFIG ================ */
 
 /* Libraries */
@@ -104,6 +120,23 @@ String CLASS_NAME = "";
 
 /*RTC*/
 RTC_DS3231 rtc;
+
+/* OLED driver -- see OLED_PANEL_SH1106 */
+#include <Adafruit_GFX.h>
+#if OLED_PANEL_SH1106
+  #include <Adafruit_SH110X.h>
+  Adafruit_SH1106G display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
+  #define OLED_WHITE      SH110X_WHITE
+  #define OLED_BEGIN()    display.begin(OLED_ADDR, true)
+  #define OLED_POWER(on)  display.oled_command((on) ? SH110X_DISPLAYON : SH110X_DISPLAYOFF)
+#else
+  #include <Adafruit_SSD1306.h>
+  Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
+  #define OLED_WHITE      SSD1306_WHITE
+  // periphBegin=false: Wire is already started (pins 21/22) at the top of setup()
+  #define OLED_BEGIN()    display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR, false, false)
+  #define OLED_POWER(on)  display.ssd1306_command((on) ? SSD1306_DISPLAYON : SSD1306_DISPLAYOFF)
+#endif
 
 /* Hardware serial for fingerprint */
 HardwareSerial r503Serial(2);
@@ -158,6 +191,34 @@ bool          masterConfirmArmed      = false;
 int           masterConfirmFid        = -1;
 unsigned long masterConfirmDeadlineMs = 0;
 
+/* ---- Display state mailbox ----
+   Any task may post or clear a tier's content through postDisplayState() /
+   clearDisplayState(); none of them touches `display` directly.
+   FingerprintTask (Core 1) is the ONLY task that draws, via
+   renderDisplayIfDirty(), so the ~1 KB I2C frame never interleaves with
+   itself. Guarded by displayMutex; tier 0 is the highest priority, and the
+   highest active tier is what's shown. Idle is always active as the floor. */
+enum DisplayTier {
+  TIER_TAKEOVER    = 0,  // setup portal, OTA, fatal init -- exclusive, never sleeps
+  TIER_INTERACTION = 1,  // scan outcomes, enrollment steps, master confirm -- timeboxed
+  TIER_BLOCKED     = 2,  // a setup problem that stops normal work -- never sleeps
+  TIER_DEGRADED    = 3,  // offline banner drawn over the idle screen
+  TIER_IDLE        = 4,  // clock, class name, link state -- always active
+  TIER_COUNT       = 5
+};
+SemaphoreHandle_t displayMutex = NULL;
+bool          displayAvailable           = false;  // false if the panel didn't answer at boot
+volatile bool tierActive[TIER_COUNT]     = { false, false, false, false, true };
+unsigned long tierExpiresAtMs[TIER_COUNT] = { 0, 0, 0, 0, 0 };  // 0 = no expiry
+String        tierHeadline[TIER_COUNT];   // size-2 text: short, firmware-authored status
+String        tierLine2[TIER_COUNT];      // size-1 text: names, SSIDs -- less predictable
+String        tierLine3[TIER_COUNT];
+volatile bool displayDirty          = true;   // forces the first render
+volatile bool displayAsleep         = false;
+volatile bool displayWakeRequested  = false;  // any task may request; only Core 1 sends the I2C command
+unsigned long displayLastActivityMs = 0;
+unsigned long lastIdleRenderMs      = 0;
+
 /* Forward declarations */
 void showReadyState();
 void setSensorLED(uint8_t mode, uint8_t speed, uint8_t color);
@@ -194,6 +255,14 @@ void flushEnrollReports();
 
 bool postJSONToUrl(const String &jsonPayload, const char* targetUrl, int &outHttpCode, String &outBody);
 void markPostResult(bool answered, int httpCode);
+
+/* Display */
+void postDisplayState(DisplayTier tier, unsigned long timeboxMs,
+                      const String &headline, const String &line2, const String &line3);
+void clearDisplayState(DisplayTier tier);
+void noteDisplayActivity();
+void renderDisplayIfDirty();
+String sanitizeForDisplay(const String &s);
 
 /* Watchdog thresholds (see markPostResult / NetworkTask) */
 #define NET_UNREACHABLE_FAILS   5                       // consecutive failed POSTs (link still up) => "no server"
@@ -719,6 +788,225 @@ void getNetHealth(bool &reachable, int &fails, unsigned long &lastOkMs) {
   fails     = consecutivePostFails;
   lastOkMs  = lastPostOkMs;
   taskEXIT_CRITICAL(&netHealthMux);
+}
+
+/* ================== OLED display ================== */
+
+// Post content for a tier. Safe from any task: only touches the shared tier
+// table under displayMutex and never draws. timeboxMs = 0 means "until
+// cleared". The draw happens on FingerprintTask's next renderDisplayIfDirty()
+// -- call sites on Core 1 call that right after posting so the card changes
+// in the same instant as the sensor LED.
+void postDisplayState(DisplayTier tier, unsigned long timeboxMs,
+                      const String &headline, const String &line2, const String &line3) {
+  if (!displayMutex) return;
+  xSemaphoreTake(displayMutex, portMAX_DELAY);
+  tierActive[tier] = true;
+  tierExpiresAtMs[tier] = timeboxMs ? (millis() + timeboxMs) : 0;
+  tierHeadline[tier] = headline;
+  tierLine2[tier] = line2;
+  tierLine3[tier] = line3;
+  displayDirty = true;
+  if (tier <= TIER_BLOCKED) {
+    // Tiers 0-2 wake the panel (the I2C command itself runs on Core 1).
+    displayWakeRequested = true;
+    displayLastActivityMs = millis();
+  }
+  xSemaphoreGive(displayMutex);
+}
+
+void clearDisplayState(DisplayTier tier) {
+  if (!displayMutex) return;
+  xSemaphoreTake(displayMutex, portMAX_DELAY);
+  tierActive[tier] = false;
+  tierExpiresAtMs[tier] = 0;
+  displayDirty = true;
+  xSemaphoreGive(displayMutex);
+}
+
+// Called on any real finger contact: wakes the panel and restarts the sleep timer.
+void noteDisplayActivity() {
+  if (!displayMutex) return;
+  xSemaphoreTake(displayMutex, portMAX_DELAY);
+  displayWakeRequested = true;
+  displayLastActivityMs = millis();
+  xSemaphoreGive(displayMutex);
+}
+
+// A few common multi-byte codepoints transliterated to ASCII, plus the
+// Latin-1 accented letters names may contain. '?' for anything else.
+String transliterateCodepoint(uint32_t cp) {
+  switch (cp) {
+    case 0x2013: case 0x2014: return "-";   // en/em dash
+    case 0x2018: case 0x2019: return "'";   // curly single quotes
+    case 0x201C: case 0x201D: return "\"";  // curly double quotes
+    case 0x2026: return "...";              // ellipsis
+    case 0x2022: return "*";                // bullet
+    case 0x00C6: return "AE";
+    case 0x00E6: return "ae";
+    case 0x00DF: return "ss";
+  }
+  if (cp >= 0x00C0 && cp <= 0x00C5) return "A";
+  if (cp == 0x00C7) return "C";
+  if (cp >= 0x00C8 && cp <= 0x00CB) return "E";
+  if (cp >= 0x00CC && cp <= 0x00CF) return "I";
+  if (cp == 0x00D0) return "D";
+  if (cp == 0x00D1) return "N";
+  if ((cp >= 0x00D2 && cp <= 0x00D6) || cp == 0x00D8) return "O";
+  if (cp >= 0x00D9 && cp <= 0x00DC) return "U";
+  if (cp == 0x00DD) return "Y";
+  if (cp >= 0x00E0 && cp <= 0x00E5) return "a";
+  if (cp == 0x00E7) return "c";
+  if (cp >= 0x00E8 && cp <= 0x00EB) return "e";
+  if (cp >= 0x00EC && cp <= 0x00EF) return "i";
+  if (cp == 0x00F0) return "d";
+  if (cp == 0x00F1) return "n";
+  if ((cp >= 0x00F2 && cp <= 0x00F6) || cp == 0x00F8) return "o";
+  if (cp >= 0x00F9 && cp <= 0x00FC) return "u";
+  if (cp == 0x00FD || cp == 0x00FF) return "y";
+  return "?";
+}
+
+// Adafruit_GFX's built-in font is single-byte CP437, not UTF-8: a raw em dash
+// (E2 80 94) renders as three garbage glyphs. Names and class names typed on
+// phones or in Word often carry smart quotes, dashes and accents. Applied only
+// where text reaches display.print(); the raw UTF-8 stays everywhere else.
+String sanitizeForDisplay(const String &s) {
+  String out;
+  out.reserve(s.length());
+  size_t i = 0;
+  while (i < s.length()) {
+    uint8_t c = (uint8_t)s[i];
+    if (c < 0x80) {
+      out += (char)c;
+      i++;
+    } else if ((c & 0xE0) == 0xC0 && i + 1 < s.length()) {
+      uint32_t cp = ((uint32_t)(c & 0x1F) << 6) | ((uint8_t)s[i + 1] & 0x3F);
+      out += transliterateCodepoint(cp);
+      i += 2;
+    } else if ((c & 0xF0) == 0xE0 && i + 2 < s.length()) {
+      uint32_t cp = ((uint32_t)(c & 0x0F) << 12) | (((uint8_t)s[i + 1] & 0x3F) << 6) | ((uint8_t)s[i + 2] & 0x3F);
+      out += transliterateCodepoint(cp);
+      i += 3;
+    } else if ((c & 0xF8) == 0xF0 && i + 3 < s.length()) {
+      i += 4;  // outside the BMP (emoji) -- nothing sensible to show
+    } else {
+      i++;     // stray continuation byte / malformed input
+    }
+  }
+  return out;
+}
+
+// Core 1 only (FingerprintTask, or setup() before the tasks exist).
+void showBootSplash() {
+  if (!displayAvailable) return;
+  display.clearDisplay();
+  display.setTextColor(OLED_WHITE);
+  display.setTextSize(2);
+  display.setCursor(0, 0);
+  display.print("v" FIRMWARE_VERSION);
+  display.setTextSize(1);
+  display.setCursor(0, 24);
+  display.print(CLASS_NAME.length() ? sanitizeForDisplay(CLASS_NAME) : String("Starting..."));
+  display.display();
+}
+
+// Idle screen: clock, class name, link state. The RTC keeps UTC (NTP sync uses
+// configTime(0, 0, ...)); local time adds OLED_TZ_OFFSET_MIN on raw unixtime.
+// CLASS_NAME is only ever written in setup() (or the portal, which restarts),
+// so reading it here on Core 1 needs no lock.
+void renderIdleScreen() {
+  DateTime utcNow = rtc.now();
+  display.setTextColor(OLED_WHITE);
+  display.setTextSize(2);
+  display.setCursor(0, 0);
+  if (utcNow.year() < 2024) {
+    display.print("--:--");  // RTC lost power and hasn't synced from NTP yet
+  } else {
+    DateTime local(utcNow.unixtime() + (int32_t)OLED_TZ_OFFSET_MIN * 60);
+    char clockBuf[6];
+    snprintf(clockBuf, sizeof(clockBuf), "%02d:%02d", local.hour(), local.minute());
+    display.print(clockBuf);
+  }
+
+  display.setTextSize(1);
+  display.setCursor(0, 24);
+  display.print(CLASS_NAME.length() ? sanitizeForDisplay(CLASS_NAME) : String("No class set"));
+
+  // "No server" = associated, but every HTTPS call is failing -- otherwise the
+  // screen would say "Online" while nothing reaches the dashboard.
+  bool reachable = true; int fails = 0; unsigned long lastOk = 0;
+  getNetHealth(reachable, fails, lastOk);
+  display.setCursor(0, 36);
+  display.print(WiFi.status() != WL_CONNECTED ? "Offline" : reachable ? "Online" : "No server");
+}
+
+// Generic card for tiers whose content lives in tierHeadline/Line2/Line3.
+void renderCard(DisplayTier tier) {
+  xSemaphoreTake(displayMutex, portMAX_DELAY);
+  String headline = tierHeadline[tier];
+  String l2 = tierLine2[tier];
+  String l3 = tierLine3[tier];
+  xSemaphoreGive(displayMutex);
+
+  display.setTextColor(OLED_WHITE);
+  display.setTextSize(2);
+  display.setCursor(0, 0);
+  display.print(sanitizeForDisplay(headline));
+  display.setTextSize(1);
+  if (l2.length()) { display.setCursor(0, 24); display.print(sanitizeForDisplay(l2)); }
+  if (l3.length()) { display.setCursor(0, 36); display.print(sanitizeForDisplay(l3)); }
+}
+
+// Dirty-flag render, called every FingerprintTask loop. Only pushes a frame
+// when something changed (or once a second for the idle clock) -- never
+// repaint at loop frequency: the I2C bus is shared with the RTC.
+void renderDisplayIfDirty() {
+  if (!displayAvailable) return;
+  unsigned long now = millis();
+  bool tierChanged = false;
+
+  xSemaphoreTake(displayMutex, portMAX_DELAY);
+  for (int t = 0; t < TIER_COUNT; t++) {
+    if (tierActive[t] && tierExpiresAtMs[t] && (long)(now - tierExpiresAtMs[t]) > 0) {
+      tierActive[t] = false;   // timebox over: fall back to the next active tier
+      tierExpiresAtMs[t] = 0;
+      tierChanged = true;
+    }
+  }
+  int activeTier = TIER_IDLE;
+  for (int t = 0; t < TIER_COUNT; t++) {
+    if (tierActive[t]) { activeTier = t; break; }
+  }
+  bool wakeRequested = displayWakeRequested;
+  displayWakeRequested = false;
+  unsigned long lastActivity = displayLastActivityMs;
+  xSemaphoreGive(displayMutex);
+
+  if (tierChanged) displayDirty = true;
+  bool neverSleeps = (activeTier == TIER_TAKEOVER || activeTier == TIER_BLOCKED);
+
+  if (displayAsleep) {
+    if (!wakeRequested && !neverSleeps) return;
+    OLED_POWER(true);
+    displayAsleep = false;
+    displayDirty = true;
+  } else if (!neverSleeps && now - lastActivity > DISPLAY_SLEEP_MS) {
+    OLED_POWER(false);
+    displayAsleep = true;
+    return;
+  }
+
+  bool idleTick = (activeTier >= TIER_DEGRADED) && (now - lastIdleRenderMs >= 1000);
+  if (!displayDirty && !idleTick) return;
+
+  display.clearDisplay();
+  if (activeTier <= TIER_BLOCKED) renderCard((DisplayTier)activeTier);
+  else renderIdleScreen();
+  display.display();
+
+  displayDirty = false;
+  if (activeTier >= TIER_DEGRADED) lastIdleRenderMs = now;
 }
 
 /* Should a queued scan the server just rejected be dropped for good?
@@ -1708,6 +1996,9 @@ void FingerprintTask(void *pvParameters) {
   const unsigned long feedbackDuration = 600; // ms (green or red hold)
 
   for (;;) {
+    // This task owns the display. Cheap no-op unless something changed.
+    renderDisplayIfDirty();
+
     // If OTA is running, hold red breathing and wait
     if (otaInProgress) {
       setSensorLED(FINGERPRINT_LED_BREATHING, 15, FINGERPRINT_LED_RED);
@@ -1766,6 +2057,9 @@ void FingerprintTask(void *pvParameters) {
 
     // Normal scan behavior
     int fid = fingerSearch();
+    // Any real finger contact (match, no match, or a read error) wakes the
+    // panel; -1 is "no finger", the idle polling case.
+    if (fid != -1) noteDisplayActivity();
     if (fid > 0) {
       // matched -> immediate green feedback, then back to ready color
       Serial.print("Fingerprint matched ID: "); Serial.println(fid);
@@ -1888,11 +2182,26 @@ void setup() {
   Serial.begin(115200);
   delay(200);
 
+  // I2C + display first: the screen is most useful during the slow parts of
+  // boot (the up-to-15 s WiFi connect, the first-boot setup portal), when the
+  // sensor LED isn't under our control yet. The RTC shares this bus.
+  Wire.begin(21, 22);
+  displayAvailable = OLED_BEGIN();
+  if (displayAvailable) {
+    // begin() switches the panel on over whatever its RAM held at power-up
+    // (noise) -- blank it straight away.
+    display.clearDisplay();
+    display.display();
+  } else {
+    Serial.println("OLED not found -- continuing without display.");
+  }
+
   memQueueSem = xSemaphoreCreateBinary();
   spiffsMutex = xSemaphoreCreateMutex();
   enrollMutex = xSemaphoreCreateMutex();
   enrollSem = xSemaphoreCreateBinary();
-  if (!memQueueSem || !spiffsMutex || !enrollMutex || !enrollSem) {
+  displayMutex = xSemaphoreCreateMutex();
+  if (!memQueueSem || !spiffsMutex || !enrollMutex || !enrollSem || !displayMutex) {
     Serial.println("Failed to create RTOS primitives");
     while (1) delay(1000);
   }
@@ -1905,6 +2214,8 @@ void setup() {
   } else {
     Serial.printf("Device identity: %s / %s\n", CLASS_ID.c_str(), CLASS_NAME.c_str());
   }
+  showBootSplash();
+  displayLastActivityMs = millis();
 
   // Load fid map
   loadFidMapFromFS();
@@ -1938,8 +2249,7 @@ void setup() {
   }
   Serial.printf("Free heap at boot: %u bytes\n", esp_get_free_heap_size());
 
-  // RTC Init/ 
-  Wire.begin(21, 22);
+  // RTC init (Wire was started at the top of setup())
   initRTC();
   
   // time (optional)
@@ -1953,7 +2263,8 @@ void setup() {
   setupFingerprint();
 
   // Create tasks
-  BaseType_t ok1 = xTaskCreatePinnedToCore(FingerprintTask, "FingerprintTask", 8192, NULL, 1, &hFingerprint, 1);
+  // 10 KB (was 8 KB): this task now also renders the display (GFX text calls).
+  BaseType_t ok1 = xTaskCreatePinnedToCore(FingerprintTask, "FingerprintTask", 10240, NULL, 1, &hFingerprint, 1);
   BaseType_t ok2 = xTaskCreatePinnedToCore(NetworkTask, "NetworkTask", 16384, NULL, 1, &hNetwork, 0);
   BaseType_t ok3 = xTaskCreatePinnedToCore(EnrollmentTask, "EnrollmentTask", 12288, NULL, 1, &hEnrollment, 0);
   if (ok1 != pdPASS || ok2 != pdPASS || ok3 != pdPASS) {
