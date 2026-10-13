@@ -27,7 +27,7 @@ String CLASS_ID   = "";
 String CLASS_NAME = "";
 
 /* ========= OTA CONFIG ========= */
-#define FIRMWARE_VERSION     "1.11.0"        // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash. 1.6.0: deleting one finger deletes THAT finger's slot. 1.7.0: won't enroll over an occupied sensor slot unless approved. 1.8.0: server-reachability + heap watchdog. 1.9.0: OTA never downgrades; boot check jittered. 1.10.0: OLED -- boot splash + idle clock screen. 1.11.0: OLED scan cards with the server's verdict)
+#define FIRMWARE_VERSION     "1.12.0"        // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash. 1.6.0: deleting one finger deletes THAT finger's slot. 1.7.0: won't enroll over an occupied sensor slot unless approved. 1.8.0: server-reachability + heap watchdog. 1.9.0: OTA never downgrades; boot check jittered. 1.10.0: OLED -- boot splash + idle clock screen. 1.11.0: OLED scan cards with the server's verdict. 1.12.0: OLED enrollment, master-confirm and setup-portal screens)
 #define OTA_REPO_API         "https://api.github.com/repos/sgariba21-beep/OLAG-attendance-system/releases/latest"
 /* ============================== */
 
@@ -249,7 +249,8 @@ bool saveFidMapToFS();
 int findFidByUnique(const String &uniqueId);
 void clearAllFidMap();
 void applyFidMapToSerialPrint();
-int enrollID_toFid(int requestedFid);
+int enrollID_toFid(const EnrollJob &job, int requestedFid);
+void enrollCard(unsigned long timeboxMs, const String &headline, const String &l2, const String &l3);
 void enrollment_doRegister(const EnrollJob &job, const String &role = "student");
 void enrollment_doDeleteByFid(const EnrollJob &job, int fid);
 void enrollment_doDeleteByUnique(const EnrollJob &job);
@@ -446,6 +447,13 @@ void startCaptivePortal() {
   WiFi.mode(WIFI_AP);
   WiFi.softAP(AP_SSID, AP_PASS);
   Serial.print("Portal AP IP: "); Serial.println(WiFi.softAPIP());
+
+  // Takeover screen: network name and address only -- never the AP password
+  // (anyone walking past can read the screen). Drawn directly: this always
+  // runs on Core 1 (FingerprintTask, or setup() before the tasks exist), the
+  // display's owner, and nothing about the screen changes afterwards.
+  postDisplayState(TIER_TAKEOVER, 0, "SETUP", AP_SSID, "Open " + WiFi.softAPIP().toString());
+  renderDisplayIfDirty();
 
   dnsServer.start(DNS_PORT, "*", WiFi.softAPIP());
 
@@ -1241,74 +1249,112 @@ void flushEnrollReports() {
 
 /* ================== Enrollment execution helpers ================== */
 
-/* enrollID: uses same steps as your enrol code. Returns stored fid or -1 on failure. */
-int enrollID_toFid(int requestedFid) {
-  // We'll follow the same procedure: two captures, image2Tz(1/2), createModel, storeModel(fid)
-  // We use the Adafruit_Fingerprint calls
+// Which finger an enrollment card is about: "Finger 1"/"Finger 2", or "Master".
+String enrollSlotLabel(const EnrollJob &job) {
+  if (job.command == "register-master") return "Master";
+  return (job.fingerSlot == "fin2") ? "Finger 2" : "Finger 1";
+}
+
+// Post a Tier 1 enrollment card and draw it now (we're on Core 1 inside a
+// blocking job, so the loop-top render won't run until the job ends). Any
+// card here also cancels an older scan's verdict watch.
+void enrollCard(unsigned long timeboxMs, const String &headline, const String &l2, const String &l3) {
+  pendingScanId = "";
+  postDisplayState(TIER_INTERACTION, timeboxMs, headline, l2, l3);
+  renderDisplayIfDirty();
+}
+
+/* Two captures, image2Tz(1/2), createModel, storeModel(fid). Returns the
+   stored fid or -1. Shows the step cards and a cause-specific failure card;
+   the success card is the caller's. Enrollment cards show the full name --
+   an admin is standing there. */
+int enrollID_toFid(const EnrollJob &job, int requestedFid) {
   if (requestedFid < 1 || requestedFid > MAX_FID) {
     Serial.println("Requested fid invalid");
     return -1;
   }
+  const String name = job.name;
+  const String slotLabel = enrollSlotLabel(job);
+  const unsigned long timeout = 20000;
 
   Serial.printf("Enrollment: starting for fid=%d\n", requestedFid);
   // Step 1: ask for first press
-  unsigned long start = millis();
   Serial.println("Place finger: (first press) -- 20s timeout");
   setSensorLED(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_YELLOW);
+  enrollCard(timeout, "PRESS 1/2", name, slotLabel);
+  unsigned long start = millis();
   int p;
-  unsigned long timeout = 20000;
   while (millis() - start < timeout) {
     p = finger.getImage();
     if (p == FINGERPRINT_OK) break;
     if (p == FINGERPRINT_NOFINGER) { delay(120); continue; }
     Serial.printf("getImage error (1): %d\n", p);
+    enrollCard(1500, "BAD SCAN", name, "");
     return -1;
   }
   if (millis() - start >= timeout) {
     Serial.println("Timeout waiting for first press");
+    enrollCard(1500, "TIMED OUT", name, "");
     return -1;
   }
   Serial.println("Image captured (1). Converting...");
   p = finger.image2Tz(1);
-  if (p != FINGERPRINT_OK) { Serial.printf("image2Tz (1) failed: %d\n", p); return -1; }
+  if (p != FINGERPRINT_OK) {
+    Serial.printf("image2Tz (1) failed: %d\n", p);
+    enrollCard(1500, "BAD SCAN", name, "");
+    return -1;
+  }
 
   Serial.println("Remove finger.");
   setSensorLED(FINGERPRINT_LED_OFF, 0, 0);
+  enrollCard(1500, "REMOVE", name, "");
   delay(1200);
 
   // Step 2
   Serial.println("Place same finger again: (second press) -- 20s timeout");
   setSensorLED(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_YELLOW);
+  enrollCard(timeout, "PRESS 2/2", name, slotLabel);
   start = millis();
   while (millis() - start < timeout) {
     p = finger.getImage();
     if (p == FINGERPRINT_OK) break;
     if (p == FINGERPRINT_NOFINGER) { delay(120); continue; }
     Serial.printf("getImage error (2): %d\n", p);
+    enrollCard(1500, "BAD SCAN", name, "");
     return -1;
   }
   if (millis() - start >= timeout) {
     Serial.println("Timeout waiting for second press");
+    enrollCard(1500, "TIMED OUT", name, "");
     return -1;
   }
   Serial.println("Image captured (2). Converting...");
   p = finger.image2Tz(2);
-  if (p != FINGERPRINT_OK) { Serial.printf("image2Tz (2) failed: %d\n", p); return -1; }
+  if (p != FINGERPRINT_OK) {
+    Serial.printf("image2Tz (2) failed: %d\n", p);
+    enrollCard(1500, "BAD SCAN", name, "");
+    return -1;
+  }
 
-  // Create model
+  // Create model -- fails (almost always ENROLLMISMATCH) when the two presses
+  // weren't the same finger.
   Serial.println("Creating model...");
   p = finger.createModel();
-  if (p != FINGERPRINT_OK) { Serial.printf("createModel failed: %d\n", p); return -1; }
+  if (p != FINGERPRINT_OK) {
+    Serial.printf("createModel failed: %d\n", p);
+    enrollCard(1500, "MISMATCH", name, "Use one finger");
+    return -1;
+  }
 
   Serial.printf("Storing model to ID %d\n", requestedFid);
   p = finger.storeModel(requestedFid);
   if (p == FINGERPRINT_OK) {
     Serial.println("Stored successfully!");
     return requestedFid;
-  } else {
-    Serial.printf("Failed to store model, code: %d\n", p);
-    return -1;
   }
+  Serial.printf("Failed to store model, code: %d\n", p);
+  enrollCard(1500, "STORE FAIL", name, "");
+  return -1;
 }
 
 /* enrollment_doRegister: handles a register command */
@@ -1320,6 +1366,7 @@ void enrollment_doRegister(const EnrollJob &job, const String &role) {
     }
     if (fidToUse < 1 || fidToUse > MAX_FID) {
       Serial.println("No free fid available on device");
+      enrollCard(2500, "FULL", "No free slot", "");
       reportEnrollUpdate(job.id, "failed", -1, "no-free-fid", job.fingerSlot, job.studentId);
       return;
     }
@@ -1341,12 +1388,14 @@ void enrollment_doRegister(const EnrollJob &job, const String &role) {
     if (job.redelivered && fidMap[fidToUse] == expectedId && fidMapRole[fidToUse] == role) {
       Serial.printf("Enrollment: fid %d already holds this %s (re-delivered job) -- reporting done.\n",
                     fidToUse, role.c_str());
+      enrollCard(1500, "ENROLLED", job.name, enrollSlotLabel(job));
       reportEnrollUpdate(job.id, "completed", fidToUse, "", job.fingerSlot, job.studentId);
       return;
     }
     Serial.printf("Enrollment refused: sensor slot %d already holds a template (%s) "
                   "and overwrite was not approved.\n", fidToUse, fidMap[fidToUse].c_str());
     setSensorLED(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_RED);
+    enrollCard(2500, "OCCUPIED", job.name, "Slot " + String(fidToUse) + " in use");
     vTaskDelay(800 / portTICK_PERIOD_MS);
     showReadyState();
     reportEnrollUpdate(job.id, "failed", fidToUse, "slot-occupied", job.fingerSlot, job.studentId);
@@ -1357,7 +1406,7 @@ void enrollment_doRegister(const EnrollJob &job, const String &role) {
   }
 
   setSensorLED(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_PURPLE);
-  int resFid = enrollID_toFid(fidToUse);
+  int resFid = enrollID_toFid(job, fidToUse);
   if (resFid > 0) {
     fidMap[resFid]     = job.uniqueId.length() ? job.uniqueId : String("AUTO_") + String(resFid);
     fidMapRole[resFid] = role;
@@ -1365,10 +1414,12 @@ void enrollment_doRegister(const EnrollJob &job, const String &role) {
     saveFidMapToFS();
     Serial.printf("Saved fid %d -> %s name=%s\n", resFid, fidMap[resFid].c_str(), fidMapName[resFid].c_str());
     setSensorLED(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_GREEN);
+    enrollCard(1500, "ENROLLED", job.name, enrollSlotLabel(job));
     vTaskDelay(800 / portTICK_PERIOD_MS);
     showReadyState();
     reportEnrollUpdate(job.id, "completed", resFid, "", job.fingerSlot, job.studentId);
   } else {
+    // enrollID_toFid() already showed why (timed out / bad scan / mismatch / store fail).
     setSensorLED(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_RED);
     vTaskDelay(800 / portTICK_PERIOD_MS);
     showReadyState();
@@ -1378,7 +1429,9 @@ void enrollment_doRegister(const EnrollJob &job, const String &role) {
 
 /* enrollment_doDeleteByFid: deletes fingerprint template at fid and mapping */
 void enrollment_doDeleteByFid(const EnrollJob &job, int fid) {
+  String who = job.name.length() ? job.name : (job.command == "delete-master" ? String("Master") : String(""));
   if (fid < 1 || fid > MAX_FID) {
+    enrollCard(1500, "DEL FAILED", who, "Bad slot");
     reportEnrollUpdate(job.id, "failed", -1, "invalid-fid", job.fingerSlot, job.studentId);
     return;
   }
@@ -1388,9 +1441,11 @@ void enrollment_doDeleteByFid(const EnrollJob &job, int fid) {
     fidMapRole[fid] = "";
     fidMapName[fid] = "";
     saveFidMapToFS();
+    enrollCard(1500, "REMOVED", who, "Slot " + String(fid));
     reportEnrollUpdate(job.id, "completed", fid, "", job.fingerSlot, job.studentId);
   } else {
     Serial.printf("deleteModel failed: %d\n", p);
+    enrollCard(1500, "DEL FAILED", who, "Sensor error");
     reportEnrollUpdate(job.id, "failed", fid, String(p), job.fingerSlot, job.studentId);
   }
 }
@@ -1399,6 +1454,7 @@ void enrollment_doDeleteByFid(const EnrollJob &job, int fid) {
 void enrollment_doDeleteByUnique(const EnrollJob &job) {
   int fid = findFidByUnique(job.uniqueId);
   if (fid <= 0) {
+    enrollCard(1500, "DEL FAILED", job.name, "Not found");
     reportEnrollUpdate(job.id, "failed", -1, "not-found", job.fingerSlot, job.studentId);
     return;
   }
@@ -1435,6 +1491,7 @@ void enrollment_doDeleteStudentFinger(const EnrollJob &job) {
   }
   Serial.printf("Delete %s %s: slot %d not theirs / %d candidate(s) -- nothing deleted\n",
                 job.uniqueId.c_str(), job.fingerSlot.c_str(), fid, count);
+  enrollCard(1500, "DEL FAILED", job.name, count > 1 ? "Which finger?" : "Not found");
   reportEnrollUpdate(job.id, "failed", -1, count > 1 ? "ambiguous" : "not-found", job.fingerSlot, job.studentId);
 }
 
@@ -2126,6 +2183,9 @@ void FingerprintTask(void *pvParameters) {
     if (masterConfirmArmed && (long)(millis() - masterConfirmDeadlineMs) > 0) {
       masterConfirmArmed = false;
       Serial.println("Master confirm timed out (no second scan within 8s).");
+      pendingScanId = "";
+      postDisplayState(TIER_INTERACTION, 1500, "CANCELLED", "Setup not opened", "");
+      renderDisplayIfDirty();
     }
 
     // show ready (blue or purple depending on WiFi state); steady yellow
@@ -2158,9 +2218,13 @@ void FingerprintTask(void *pvParameters) {
           int rc = finger.emptyDatabase();
           if (rc == FINGERPRINT_OK) {
             clearAllFidMap();
+            // No on-device confirmation (the admin already confirmed in the
+            // dashboard), but a long notice given the scale of it.
+            enrollCard(5000, "ERASED", "All fingerprints", "");
             reportEnrollUpdate(job.id, "completed", 0, "", "", "");
           } else {
             Serial.printf("emptyDatabase returned %d\n", rc);
+            enrollCard(5000, "ERASE FAIL", "Sensor error " + String(rc), "");
             reportEnrollUpdate(job.id, "failed", 0, String(rc), "", "");
           }
         } else {
@@ -2191,6 +2255,9 @@ void FingerprintTask(void *pvParameters) {
         masterConfirmArmed = false;
         if (fid == masterConfirmFid) {
           Serial.println("Master confirmed: launching WiFi captive portal.");
+          pendingScanId = "";
+          postDisplayState(TIER_INTERACTION, 1000, "CONFIRMED", "Starting setup", "");
+          renderDisplayIfDirty();
           for (int i = 0; i < 5; i++) {
             setSensorLED(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_YELLOW);
             vTaskDelay(120 / portTICK_PERIOD_MS);
@@ -2212,6 +2279,12 @@ void FingerprintTask(void *pvParameters) {
         masterConfirmDeadlineMs = millis() + MASTER_CONFIRM_MS;
         Serial.println("Master scanned: scan the same finger again within 8s to open setup.");
         setSensorLED(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_YELLOW);
+        pendingScanId = "";
+        // Timebox a touch longer than the 8 s window, so the CANCELLED card
+        // posted at the deadline (top of loop) always wins over a silent
+        // fall-back to idle.
+        postDisplayState(TIER_INTERACTION, MASTER_CONFIRM_MS + 500, "CONFIRM?", "Scan again to", "open setup");
+        renderDisplayIfDirty();
         // The confirmation must be a second, deliberate press: a finger
         // simply left resting on the sensor would otherwise match again on
         // the very next read and "confirm" itself.
