@@ -29,6 +29,24 @@ function formatClass(device: { form: string; class: string }) {
   return `${device.form} ${device.class}`
 }
 
+// Device failure codes (firmware reportEnrollUpdate notes) in plain words.
+// Unknown codes (e.g. a raw sensor error number) are shown as-is.
+const ERROR_TEXT: Record<string, string> = {
+  'enroll-failed': 'Enrollment failed on the device (timed out or scans did not match)',
+  'no-free-fid': 'No free sensor slot on the device',
+  'not-found': 'Finger not found on the device',
+  'ambiguous': 'Student has two fingers on the device; could not tell which to delete',
+  'invalid-fid': 'Invalid sensor slot',
+  'slot-occupied': 'Sensor slot already holds a fingerprint (not overwritten)',
+  'unknown-cmd': 'Device did not recognise the command',
+  'no-id-specified': 'No sensor slot or student given',
+  'exceeded max dispatch attempts': 'Device never reported back after 5 tries',
+}
+
+function describeError(code: string) {
+  return ERROR_TEXT[code] ?? code
+}
+
 function formatTime(iso: string) {
   return new Date(iso).toLocaleString(undefined, {
     dateStyle: 'short',
@@ -92,6 +110,8 @@ export function EnrollmentView({ initialJobs, devices }: Props) {
             finger_slot: (payload.new.finger_slot as EnrollmentJob['finger_slot']) ?? null,
             fid: (payload.new.fid as number) ?? null,
             note: (payload.new.note as string) ?? null,
+            last_error: (payload.new.last_error as string) ?? null,
+            attempts: (payload.new.attempts as number) ?? 0,
             created_at: payload.new.created_at as string,
             device: devices.find((d) => d.id === payload.new.device_id) ?? null,
             student: null,
@@ -106,6 +126,8 @@ export function EnrollmentView({ initialJobs, devices }: Props) {
                   ...j,
                   status: payload.new.status as EnrollmentJob['status'],
                   note: (payload.new.note as string) ?? null,
+                  last_error: (payload.new.last_error as string) ?? null,
+                  attempts: (payload.new.attempts as number) ?? j.attempts,
                   fid: (payload.new.fid as number) ?? j.fid,
                 }
               : j
@@ -147,7 +169,9 @@ export function EnrollmentView({ initialJobs, devices }: Props) {
             <TableBody>
               {jobs.map((job) => {
                 const badge = STATUS_BADGE[job.status]
-                const noteText = job.command === 'register-master' ? '—' : (job.note ?? '—')
+                const noteText = job.status === 'failed' && job.last_error
+                  ? describeError(job.last_error)
+                  : job.command === 'register-master' ? '—' : (job.note ?? '—')
                 const noteTruncated = noteText.length > 40 ? noteText.slice(0, 40) + '…' : noteText
                 return (
                   <TableRow key={job.id}>
@@ -178,6 +202,11 @@ export function EnrollmentView({ initialJobs, devices }: Props) {
                     </TableCell>
                     <TableCell>
                       <Badge variant={badge.variant}>{badge.label}</Badge>
+                      {job.status === 'in_progress' && job.attempts > 1 && (
+                        <span className="block text-xs text-muted-foreground" title="The device didn't report back, so the job was handed to it again.">
+                          Retry {job.attempts - 1}
+                        </span>
+                      )}
                     </TableCell>
                     <TableCell className="text-sm text-muted-foreground max-w-48">
                       <span

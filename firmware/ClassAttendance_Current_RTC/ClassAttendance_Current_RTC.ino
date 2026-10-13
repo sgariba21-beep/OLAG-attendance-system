@@ -27,7 +27,7 @@ String CLASS_ID   = "";
 String CLASS_NAME = "";
 
 /* ========= OTA CONFIG ========= */
-#define FIRMWARE_VERSION     "1.4.0"           // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout)
+#define FIRMWARE_VERSION     "1.5.0"           // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash)
 #define OTA_REPO_API         "https://api.github.com/repos/sgariba21-beep/OLAG-attendance-system/releases/latest"
 /* ============================== */
 
@@ -71,6 +71,10 @@ String CLASS_NAME = "";
 // Scan log file
 #define SCAN_LOG_FILE "/scan_log.txt"
 #define SCAN_LOG_MAX_BYTES (200UL * 1024UL)  // trim when file exceeds 200 KB
+
+// Enrollment status reports that failed to send, retried by NetworkTask
+#define ENROLL_REPORT_QUEUE_FILE "/enroll_reports.txt"
+#define ENROLL_REPORT_MAX_BYTES  (16UL * 1024UL)
 
 /* ============ END CONFIG ================ */
 
@@ -175,6 +179,8 @@ void trimSPIFFSQueue_locked();
 bool appendToSPIFFSQueue_locked(const String &line);
 void flushQueue();
 static void recoverInflightQueue();
+static void appendEnrollReport_locked(const String &line);
+void flushEnrollReports();
 
 /* Networking helpers */
 #define POST_MAX_RETRIES 3
@@ -679,6 +685,13 @@ bool isPermanentScanRejection(int httpCode, const String &body) {
   return httpCode == 400 || httpCode == 404 || httpCode == 409 || httpCode == 422;
 }
 
+/* Worth retrying an enrollment report later? Network errors, 5xx and 429 are
+   transient; 401/403 means the device secret is wrong, which a reflash fixes.
+   Any other 4xx (job gone, bad request) is final. */
+bool isRetryableReportFailure(int httpCode) {
+  return httpCode <= 0 || httpCode >= 500 || httpCode == 429 || httpCode == 401 || httpCode == 403;
+}
+
 /* ================== Enrollment support: report update to Supabase ================== */
 void reportEnrollUpdate(const String &jobId, const String &status, int fingerId, const String &note, const String &fingerSlot, const String &studentId) {
   if (jobId.length() == 0) return;
@@ -697,8 +710,83 @@ void reportEnrollUpdate(const String &jobId, const String &status, int fingerId,
 
   Serial.printf("reportEnrollUpdate: jobId=%s status=%s fid=%d\n", jobId.c_str(), status.c_str(), fingerId);
   int httpCode = 0; String body;
-  postJSONToUrl(payload, ENROLL_UPD_URL, httpCode, body);
+  bool ok = postJSONToUrl(payload, ENROLL_UPD_URL, httpCode, body);
   Serial.printf("update-enrollment-job -> code=%d body=%s\n", httpCode, body.c_str());
+  // A lost report used to strand the job at in_progress (fire-and-forget).
+  // Persist it and let NetworkTask retry it (flushEnrollReports).
+  if (!ok && isRetryableReportFailure(httpCode)) {
+    Serial.println("reportEnrollUpdate: POST failed -- queued for retry");
+    xSemaphoreTake(spiffsMutex, portMAX_DELAY);
+    appendEnrollReport_locked(payload);
+    xSemaphoreGive(spiffsMutex);
+  }
+}
+
+/* Durable enrollment reports. A failed report is appended to
+   ENROLL_REPORT_QUEUE_FILE and NetworkTask retries it (flushEnrollReports) on
+   its periodic tick and at boot. Bounded; on overflow the OLDEST line is
+   dropped (get-enrollment-job also re-delivers a job stuck in_progress, so a
+   truly lost report still heals). Caller holds spiffsMutex. */
+static void appendEnrollReport_locked(const String &line) {
+  size_t sz = 0;
+  if (SPIFFS.exists(ENROLL_REPORT_QUEUE_FILE)) {
+    File fr = SPIFFS.open(ENROLL_REPORT_QUEUE_FILE, FILE_READ);
+    if (fr) { sz = fr.size(); fr.close(); }
+  }
+  if (sz + line.length() + 1 > ENROLL_REPORT_MAX_BYTES) {
+    std::vector<String> keep;
+    File fr = SPIFFS.open(ENROLL_REPORT_QUEUE_FILE, FILE_READ);
+    if (fr) {
+      while (fr.available()) { String l = fr.readStringUntil('\n'); l.trim(); if (l.length()) keep.push_back(l); }
+      fr.close();
+    }
+    size_t total = line.length() + 1;
+    for (auto &k : keep) total += k.length() + 1;
+    while (!keep.empty() && total > ENROLL_REPORT_MAX_BYTES) {
+      total -= keep.front().length() + 1;
+      keep.erase(keep.begin());
+    }
+    File fw = SPIFFS.open(ENROLL_REPORT_QUEUE_FILE, FILE_WRITE);
+    if (fw) { for (auto &k : keep) fw.println(k); fw.close(); }
+  }
+  File f = SPIFFS.open(ENROLL_REPORT_QUEUE_FILE, FILE_APPEND);
+  if (f) { f.println(line); f.close(); }
+}
+
+/* Retry queued enrollment reports (NetworkTask, Core 0). */
+void flushEnrollReports() {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  xSemaphoreTake(spiffsMutex, portMAX_DELAY);
+  if (!SPIFFS.exists(ENROLL_REPORT_QUEUE_FILE)) { xSemaphoreGive(spiffsMutex); return; }
+  std::vector<String> lines;
+  File f = SPIFFS.open(ENROLL_REPORT_QUEUE_FILE, FILE_READ);
+  if (f) {
+    while (f.available()) { String l = f.readStringUntil('\n'); l.trim(); if (l.length()) lines.push_back(l); }
+    f.close();
+  }
+  SPIFFS.remove(ENROLL_REPORT_QUEUE_FILE);
+  xSemaphoreGive(spiffsMutex);
+
+  if (lines.empty()) return;
+  Serial.printf("flushEnrollReports: retrying %u queued report(s)\n", (unsigned)lines.size());
+
+  std::vector<String> keep;
+  for (auto &line : lines) {
+    int code = 0; String body;
+    bool ok = postJSONToUrl(line, ENROLL_UPD_URL, code, body);
+    Serial.printf("flushEnrollReports: -> code=%d\n", code);
+    if (!ok && isRetryableReportFailure(code)) keep.push_back(line);
+    vTaskDelay(pdMS_TO_TICKS(150));
+  }
+
+  // Appended (not written over): reportEnrollUpdate may have queued a new
+  // report on Core 1 while these were being sent.
+  if (!keep.empty()) {
+    xSemaphoreTake(spiffsMutex, portMAX_DELAY);
+    for (auto &l : keep) appendEnrollReport_locked(l);
+    xSemaphoreGive(spiffsMutex);
+  }
 }
 
 /* ================== Enrollment execution helpers ================== */
@@ -1310,6 +1398,7 @@ void NetworkTask(void *pvParameters) {
   if (WiFi.status() == WL_CONNECTED) {
     Serial.println("NetworkTask: boot flush — sending any queued records.");
     flushQueue();
+    flushEnrollReports();
   }
 
   for (;;) {
@@ -1327,6 +1416,7 @@ void NetworkTask(void *pvParameters) {
         rtcSynced = true;
       }
       flushQueue();
+      flushEnrollReports();
     } else {
       rtcSynced = false;
       Serial.println("NetworkTask: WiFi not connected; attempting reconnect");

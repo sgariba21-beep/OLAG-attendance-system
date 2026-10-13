@@ -47,15 +47,22 @@ Deno.serve(async (req: Request) => {
       return json({ error: `Device not found: ${class_name}` }, 404);
     }
 
-    // Fetch oldest pending job for this device
+    // Dispatch the oldest actionable job for this device: a fresh `pending`
+    // one, or one stuck `in_progress` past the re-delivery timeout (the device
+    // rebooted mid-job, or its completion report was lost).
+    // See 20261013120000_enrollment_jobs_reliability.
+    const MAX_DISPATCH_ATTEMPTS = 5;
+    const STALE_IN_PROGRESS_MS = 5 * 60 * 1000;
+    const staleCutoff = new Date(Date.now() - STALE_IN_PROGRESS_MS).toISOString();
+
     const { data: job, error } = await supabase
       .from("enrollment_jobs")
       .select(`
-        id, command, fid, finger_slot, note,
+        id, command, fid, finger_slot, note, status, attempts,
         student:student_id(id, sid, fullname)
       `)
       .eq("device_id", device.id)
-      .eq("status", "pending")
+      .or(`status.eq.pending,and(status.eq.in_progress,dispatched_at.lt.${staleCutoff})`)
       .order("created_at", { ascending: true })
       .limit(1)
       .maybeSingle();
@@ -68,13 +75,38 @@ Deno.serve(async (req: Request) => {
       return json({ job: null }, 200);
     }
 
-    // Mark as in_progress atomically before returning
-    await supabase
-      .from("enrollment_jobs")
-      .update({ status: "in_progress" })
-      .eq("id", job.id);
+    // A stuck job that has used up its retries is failed, not dispatched
+    // again; the enrollment page shows last_error so it can be re-queued.
+    if ((job.attempts ?? 0) >= MAX_DISPATCH_ATTEMPTS) {
+      await supabase
+        .from("enrollment_jobs")
+        .update({ status: "failed", last_error: "exceeded max dispatch attempts" })
+        .eq("id", job.id)
+        .eq("status", "in_progress");
+      return json({ job: null }, 200);
+    }
 
-    const student = job.student as { id: string; sid: string; fullname: string } | null;
+    // Guarded claim: only take the job if it is still in the state we just
+    // read. If a concurrent poll (or the firmware's POST helper retrying this
+    // request after a timeout) already claimed it, skip this cycle -- the
+    // device polls again within seconds.
+    const { data: claimed } = await supabase
+      .from("enrollment_jobs")
+      .update({
+        status: "in_progress",
+        dispatched_at: new Date().toISOString(),
+        attempts: (job.attempts ?? 0) + 1,
+      })
+      .eq("id", job.id)
+      .eq("status", job.status)
+      .select("id")
+      .maybeSingle();
+
+    if (!claimed) {
+      return json({ job: null }, 200);
+    }
+
+    const student = job.student as unknown as { id: string; sid: string; fullname: string } | null;
     const isMaster = job.command === "register-master";
 
     return json(

@@ -42,7 +42,13 @@ Deno.serve(async (req: Request) => {
       .maybeSingle();
 
     const jobUpdate: Record<string, unknown> = { status };
-    if (note) jobUpdate.note = note;
+    // The device's failure reason goes to last_error, not note: note holds the
+    // master's name on register-master jobs and must not be overwritten.
+    // A completed job clears it (a re-delivered job may have failed before).
+    // The status guard (20261013120000) keeps completed/failed terminal, so a
+    // duplicate or late report can't flip a finished job.
+    if (status === "failed") jobUpdate.last_error = note || "device reported failure";
+    if (status === "completed") jobUpdate.last_error = null;
     if (fid && fid > 0) jobUpdate.fid = fid;
 
     const { error: jobError } = await supabase

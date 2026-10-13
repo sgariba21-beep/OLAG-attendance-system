@@ -12,6 +12,10 @@ export type EnrollmentJob = {
   finger_slot: 'fin1' | 'fin2' | null
   fid: number | null
   note: string | null
+  /** Why the job failed (device report, or the re-delivery cap). */
+  last_error: string | null
+  /** How many times the job has been handed to the device (> 1 = re-delivered). */
+  attempts: number
   created_at: string
   device: { id: string; form: string; class: string } | null
   student: { id: string; fullname: string; sid: string } | null
@@ -25,7 +29,7 @@ export default async function EnrollmentPage() {
     supabase
       .from('enrollment_jobs')
       .select(`
-        id, command, status, finger_slot, fid, note, created_at,
+        id, command, status, finger_slot, fid, note, last_error, attempts, created_at,
         device:device_id(id, form, class),
         student:student_id(id, fullname, sid)
       `)
