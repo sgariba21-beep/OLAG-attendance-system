@@ -97,7 +97,11 @@ Deno.serve(async (req: Request) => {
       .single();
 
     if (academicError || !academic) {
-      return json({ error: "No active academic term" }, 404);
+      // 503, not 404: this is a setup gap on the server (no term activated
+      // yet), not a bad scan. Devices keep the scan queued and retry, so it
+      // gets logged once the term is switched on. Firmware >= 1.2.0 drops a
+      // plain 404 for good.
+      return json({ error: "No active academic term", code: "no_active_term" }, 503);
     }
 
     // Check 3: Skip if outside the active term's date range
@@ -121,9 +125,42 @@ Deno.serve(async (req: Request) => {
         scan_id,
       });
 
-    // If scan_id already exists, treat it as a duplicate and return success
     if (insertError) {
       if (insertError.code === "23505") {
+        // Conflict on scan_id (a replayed scan) or on (sid, date). The latter
+        // is either a real second scan today, or an offline scan arriving
+        // after mark-absent (15:00) already wrote an absent placeholder for
+        // this student and day. Only the placeholder may be overwritten --
+        // otherwise the student stays absent even though they scanned in.
+        const { data: existing } = await supabase
+          .from("attendance")
+          .select("id, status")
+          .eq("sid", student.id)
+          .eq("date", date)
+          .maybeSingle();
+
+        if (existing && existing.status === "absent") {
+          const { error: updateError } = await supabase
+            .from("attendance")
+            .update({
+              academic_id: academic.id,
+              device_id: student.device_id,
+              time,
+              status: "present",
+              scan_id,
+            })
+            .eq("id", existing.id)
+            .eq("status", "absent");
+
+          if (updateError) {
+            if (updateError.code === "23505") {
+              return json({ message: "Duplicate scan ignored" }, 200);
+            }
+            return json({ error: updateError.message }, 500);
+          }
+          return json({ message: "Attendance logged (replaced absent mark)" }, 200);
+        }
+
         return json({ message: "Duplicate scan ignored" }, 200);
       }
       return json({ error: insertError.message }, 500);
