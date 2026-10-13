@@ -27,7 +27,7 @@ String CLASS_ID   = "";
 String CLASS_NAME = "";
 
 /* ========= OTA CONFIG ========= */
-#define FIRMWARE_VERSION     "1.6.0"           // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash. 1.6.0: deleting one finger deletes THAT finger's slot)
+#define FIRMWARE_VERSION     "1.7.0"           // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash. 1.6.0: deleting one finger deletes THAT finger's slot. 1.7.0: won't enroll over an occupied sensor slot unless approved)
 #define OTA_REPO_API         "https://api.github.com/repos/sgariba21-beep/OLAG-attendance-system/releases/latest"
 /* ============================== */
 
@@ -139,6 +139,8 @@ struct EnrollJob {
   String command;      // 'register', 'delete', 'clearall'
   int    requestedFid; // fid from the job (sensor slot to use)
   int    deleteFid;    // student-finger delete: the finger's recorded slot (0 = unknown)
+  bool   allowOverwrite; // operator approved replacing a template already in the slot
+  bool   redelivered;    // server handed this job out before (its report never arrived)
 };
 volatile bool enrollmentJobPending = false;
 EnrollJob currentEnrollJob;
@@ -875,10 +877,37 @@ void enrollment_doRegister(const EnrollJob &job, const String &role) {
       reportEnrollUpdate(job.id, "failed", -1, "no-free-fid", job.fingerSlot, job.studentId);
       return;
     }
-  } else {
-    if (fidMap[fidToUse].length()) {
-      Serial.printf("Warning: requested fid %d already occupied by %s; will overwrite.\n", fidToUse, fidMap[fidToUse].c_str());
+  }
+
+  // Sensor-truth overwrite guard. The dashboard's occupancy check works off
+  // students.fin1/fin2 and job history, and can miss a slot that is occupied
+  // on the physical sensor (an orphaned template from a failed delete, an
+  // out-of-band enrollment). Ask the sensor itself: loadModel() returning OK
+  // means a real template lives in that slot. Only FingerprintTask touches
+  // the sensor and it runs this whole job without yielding to another sensor
+  // user, so there's no check-then-store race. Refuse unless the operator
+  // explicitly approved the overwrite (enrollment_jobs.allow_overwrite).
+  if (!job.allowOverwrite && finger.loadModel(fidToUse) == FINGERPRINT_OK) {
+    // A re-delivered job (its report was lost) may have already enrolled
+    // this very finger here: the fid map says so. Report that, rather than
+    // refusing the student's own fingerprint as "occupied".
+    String expectedId = job.uniqueId.length() ? job.uniqueId : String("AUTO_") + String(fidToUse);
+    if (job.redelivered && fidMap[fidToUse] == expectedId && fidMapRole[fidToUse] == role) {
+      Serial.printf("Enrollment: fid %d already holds this %s (re-delivered job) -- reporting done.\n",
+                    fidToUse, role.c_str());
+      reportEnrollUpdate(job.id, "completed", fidToUse, "", job.fingerSlot, job.studentId);
+      return;
     }
+    Serial.printf("Enrollment refused: sensor slot %d already holds a template (%s) "
+                  "and overwrite was not approved.\n", fidToUse, fidMap[fidToUse].c_str());
+    setSensorLED(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_RED);
+    vTaskDelay(800 / portTICK_PERIOD_MS);
+    showReadyState();
+    reportEnrollUpdate(job.id, "failed", fidToUse, "slot-occupied", job.fingerSlot, job.studentId);
+    return;
+  }
+  if (fidMap[fidToUse].length()) {
+    Serial.printf("Overwriting fid %d (was %s), approved by operator.\n", fidToUse, fidMap[fidToUse].c_str());
   }
 
   setSensorLED(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_PURPLE);
@@ -1513,6 +1542,8 @@ void EnrollmentTask(void *pvParameters) {
         job.name         = jobObj["fullname"]    | "";
         job.requestedFid = jobObj["fid"]         | 0;
         job.deleteFid    = jobObj["delete_fid"]  | 0;
+        job.allowOverwrite = jobObj["allow_overwrite"] | false;
+        job.redelivered    = jobObj["redelivered"]     | false;
 
         if (job.id.length() > 0 && job.command.length() > 0) {
           xSemaphoreTake(enrollMutex, portMAX_DELAY);

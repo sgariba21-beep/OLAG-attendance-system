@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react'
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from '@/components/ui/dialog'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -23,11 +24,13 @@ export function EnrollFingerDialog({ open, onOpenChange, student, slot, defaultF
   const [fid, setFid] = useState(String(defaultFid))
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [conflict, setConflict] = useState<string | null>(null)
 
   useEffect(() => {
     if (open) {
       setFid(String(defaultFid))
       setError(null)
+      setConflict(null)
     }
   }, [open, defaultFid])
 
@@ -38,7 +41,7 @@ export function EnrollFingerDialog({ open, onOpenChange, student, slot, defaultF
     ? `${student.device.form} ${student.device.class}`
     : 'Unknown class'
 
-  async function handleSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.SyntheticEvent, allowOverwrite = false) {
     e.preventDefault()
     const fidNum = parseInt(fid, 10)
     if (!fidNum || fidNum < 1 || fidNum > 127) {
@@ -48,6 +51,7 @@ export function EnrollFingerDialog({ open, onOpenChange, student, slot, defaultF
 
     setLoading(true)
     setError(null)
+    setConflict(null)
 
     const result = await createEnrollmentJob({
       command: 'register',
@@ -55,10 +59,12 @@ export function EnrollFingerDialog({ open, onOpenChange, student, slot, defaultF
       student_id: student!.id,
       finger_slot: slot!,
       fid: fidNum,
+      allowOverwrite,
     })
 
     setLoading(false)
     if (result?.error) { setError(result.error); return }
+    if (result?.conflict) { setConflict(result.conflict); return }
     onOpenChange(false)
   }
 
@@ -84,13 +90,28 @@ export function EnrollFingerDialog({ open, onOpenChange, student, slot, defaultF
               min={1}
               max={127}
               value={fid}
-              onChange={(e) => setFid(e.target.value)}
+              onChange={(e) => { setFid(e.target.value); setConflict(null) }}
               required
             />
             <p className="text-xs text-muted-foreground">
               Suggested next free slot for this device. Change if needed.
             </p>
           </div>
+
+          {conflict && (
+            <Alert variant="warning">
+              <AlertDescription>{conflict} Enrolling here replaces that fingerprint.</AlertDescription>
+              <div className="flex gap-2 pt-1">
+                <Button type="button" size="sm" variant="outline" disabled={loading}
+                  onClick={(e) => void handleSubmit(e, true)}>
+                  Overwrite slot {fid}
+                </Button>
+                <Button type="button" size="sm" variant="ghost" onClick={() => setConflict(null)}>
+                  Pick another slot
+                </Button>
+              </div>
+            </Alert>
+          )}
 
           {error && <p className="text-sm text-destructive">{error}</p>}
 

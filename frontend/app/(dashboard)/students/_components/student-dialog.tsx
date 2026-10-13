@@ -54,8 +54,9 @@ function FingerEnrollRow({ label, slot, studentId, deviceId, defaultFid }: Finge
   const [loading, setLoading] = useState(false)
   const [done, setDone] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [conflict, setConflict] = useState<string | null>(null)
 
-  async function handleEnroll() {
+  async function handleEnroll(allowOverwrite = false) {
     const fidNum = parseInt(fid, 10)
     if (!fidNum || fidNum < 1 || fidNum > 127) {
       setError('Enter a slot number between 1 and 127.')
@@ -63,15 +64,18 @@ function FingerEnrollRow({ label, slot, studentId, deviceId, defaultFid }: Finge
     }
     setLoading(true)
     setError(null)
+    setConflict(null)
     const result = await createEnrollmentJob({
       command: 'register',
       device_id: deviceId,
       student_id: studentId,
       finger_slot: slot,
       fid: fidNum,
+      allowOverwrite,
     })
     setLoading(false)
     if (result?.error) { setError(result.error); return }
+    if (result?.conflict) { setConflict(result.conflict); return }
     setDone(true)
   }
 
@@ -100,17 +104,31 @@ function FingerEnrollRow({ label, slot, studentId, deviceId, defaultFid }: Finge
             min={1}
             max={127}
             value={fid}
-            onChange={(e) => setFid(e.target.value)}
+            onChange={(e) => { setFid(e.target.value); setConflict(null) }}
             className="h-8 w-24"
             placeholder="Slot"
           />
-          <Button size="sm" onClick={handleEnroll} disabled={loading}>
+          <Button size="sm" onClick={() => void handleEnroll()} disabled={loading}>
             {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Queue job'}
           </Button>
           <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>
             Cancel
           </Button>
         </div>
+      )}
+      {conflict && (
+        <Alert variant="warning">
+          <AlertDescription>{conflict} Enrolling here replaces that fingerprint.</AlertDescription>
+          <div className="flex gap-2 pt-1">
+            <Button type="button" size="sm" variant="outline" disabled={loading}
+              onClick={() => void handleEnroll(true)}>
+              Overwrite slot {fid}
+            </Button>
+            <Button type="button" size="sm" variant="ghost" onClick={() => setConflict(null)}>
+              Pick another slot
+            </Button>
+          </div>
+        </Alert>
       )}
       {error && (
         <Alert variant="error">

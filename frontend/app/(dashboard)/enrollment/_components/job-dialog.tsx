@@ -47,6 +47,8 @@ const empty = {
 export function JobDialog({ open, onOpenChange, devices }: Props) {
   const [form, setForm] = useState(empty)
   const [error, setError] = useState<string | null>(null)
+  const [conflict, setConflict] = useState<string | null>(null)
+  const [allowOverwrite, setAllowOverwrite] = useState(false)
   const [loading, setLoading] = useState(false)
   const [deviceStudents, setDeviceStudents] = useState<StudentOption[]>([])
   const [loadingStudents, setLoadingStudents] = useState(false)
@@ -54,6 +56,8 @@ export function JobDialog({ open, onOpenChange, devices }: Props) {
   useEffect(() => {
     if (open) {
       setError(null)
+      setConflict(null)
+      setAllowOverwrite(false)
       setDeviceStudents([])
       setForm({ ...empty, device_id: devices[0]?.id ?? '' })
     }
@@ -73,11 +77,14 @@ export function JobDialog({ open, onOpenChange, devices }: Props) {
 
   function set<K extends keyof typeof empty>(field: K, value: (typeof empty)[K]) {
     setForm((f) => ({ ...f, [field]: value }))
+    // A slot conflict is about the exact device/slot/command it was raised for.
+    setConflict(null)
   }
   const needsFid       = form.command === 'register' || form.command === 'register-master' || form.command === 'delete-master'
   const needsMasterName = form.command === 'register-master'
+  const isRegister      = form.command === 'register' || form.command === 'register-master'
 
-  async function handleSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.SyntheticEvent, overwrite = allowOverwrite) {
     e.preventDefault()
     if (!form.device_id) { setError('Please select a device.'); return }
     if (needsStudent && !form.student_id) { setError('Please select a student.'); return }
@@ -97,6 +104,7 @@ export function JobDialog({ open, onOpenChange, devices }: Props) {
         student_id: form.student_id,
         finger_slot: form.finger_slot,
         fid: Number(form.fid),
+        allowOverwrite: overwrite,
       }
     } else if (form.command === 'delete') {
       jobData = {
@@ -111,6 +119,7 @@ export function JobDialog({ open, onOpenChange, devices }: Props) {
         device_id: form.device_id,
         fid: Number(form.fid),
         name: form.master_name.trim(),
+        allowOverwrite: overwrite,
       }
     } else {
       jobData = {
@@ -123,6 +132,7 @@ export function JobDialog({ open, onOpenChange, devices }: Props) {
     const result = await createEnrollmentJob(jobData)
     setLoading(false)
     if (result.error) { setError(result.error); return }
+    if (result.conflict) { setConflict(result.conflict); return }
     onOpenChange(false)
   }
 
@@ -255,7 +265,43 @@ export function JobDialog({ open, onOpenChange, devices }: Props) {
               <p className="text-xs text-muted-foreground">
                 The slot number to store the template in on the R503 sensor.
               </p>
+              {isRegister && (
+                <label className="flex items-start gap-2 text-xs text-muted-foreground">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={allowOverwrite}
+                    onChange={(e) => setAllowOverwrite(e.target.checked)}
+                  />
+                  <span>
+                    Allow overwriting an occupied slot. The device refuses to replace a
+                    fingerprint already in this slot unless this is ticked.
+                  </span>
+                </label>
+              )}
             </div>
+          )}
+
+          {conflict && (
+            <Alert variant="warning">
+              <AlertDescription>
+                {conflict} Enrolling here replaces that fingerprint.
+              </AlertDescription>
+              <div className="flex gap-2 pt-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={loading}
+                  onClick={(e) => { setAllowOverwrite(true); void handleSubmit(e, true) }}
+                >
+                  Overwrite slot {form.fid}
+                </Button>
+                <Button type="button" size="sm" variant="ghost" onClick={() => setConflict(null)}>
+                  Pick another slot
+                </Button>
+              </div>
+            </Alert>
           )}
 
           {error && (

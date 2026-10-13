@@ -58,7 +58,7 @@ Deno.serve(async (req: Request) => {
     const { data: job, error } = await supabase
       .from("enrollment_jobs")
       .select(`
-        id, command, fid, finger_slot, note, status, attempts,
+        id, command, fid, finger_slot, note, status, attempts, allow_overwrite,
         student:student_id(id, sid, fullname)
       `)
       .eq("device_id", device.id)
@@ -128,6 +128,15 @@ Deno.serve(async (req: Request) => {
           sid: student?.sid ?? "",
           // For master jobs the name comes from the note field; for students it's the DB fullname
           fullname: isMaster ? (job.note ?? "Master") : (student?.fullname ?? ""),
+          // Whether the operator approved overwriting an occupied sensor slot.
+          // The device probes the sensor before enrolling and refuses to
+          // replace an existing template unless this is true.
+          allow_overwrite: job.allow_overwrite ?? false,
+          // Handed out before (its report never arrived). Lets the device
+          // recognise a register it already finished -- the slot holds this
+          // student, per its own map -- and just report it again instead of
+          // refusing its own fingerprint as "occupied".
+          redelivered: (job.attempts ?? 0) > 0,
         },
       },
       200
