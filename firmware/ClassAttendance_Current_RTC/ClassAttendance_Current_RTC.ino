@@ -27,7 +27,7 @@ String CLASS_ID   = "";
 String CLASS_NAME = "";
 
 /* ========= OTA CONFIG ========= */
-#define FIRMWARE_VERSION     "1.2.0"           // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped)
+#define FIRMWARE_VERSION     "1.3.0"           // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7)
 #define OTA_REPO_API         "https://api.github.com/repos/sgariba21-beep/OLAG-attendance-system/releases/latest"
 /* ============================== */
 
@@ -88,6 +88,7 @@ String CLASS_NAME = "";
 #include <DNSServer.h>
 #include "esp_task_wdt.h"
 #include <Update.h>
+#include <ArduinoJson.h>  // v7.x (the elastic JsonDocument API; v6 won't compile)
 #include "certs.h"
 
 /* FreeRTOS primitives */
@@ -350,7 +351,11 @@ void startCaptivePortal() {
     ESP.restart();
   });
   portalServer.on("/identity", []() {
-    String json = "{\"id\":\"" + CLASS_ID + "\",\"name\":\"" + CLASS_NAME + "\"}";
+    JsonDocument doc;
+    doc["id"]   = CLASS_ID;
+    doc["name"] = CLASS_NAME;
+    String json;
+    serializeJson(doc, json);
     portalServer.send(200, "application/json", json);
   });
   portalServer.on("/log", []() {
@@ -623,24 +628,6 @@ bool postJSONToUrl(const String &jsonPayload, const char* targetUrl, int &outHtt
   return false;
 }
 
-String jsonEscape(const String &s) {
-  String out;
-  for (size_t i = 0; i < s.length(); i++) {
-    char c = s[i];
-    switch (c) {
-      case '"':  out += "\\\""; break;
-      case '\\': out += "\\\\"; break;
-      case '\n': out += "\\n";  break;
-      case '\r': out += "\\r";  break;
-      case '\t': out += "\\t";  break;
-      default:
-        if ((unsigned char)c < 0x20) { char b[7]; sprintf(b, "\\u%04x", c); out += b; }
-        else out += c;
-    }
-  }
-  return out;
-}
-
 /* Should a queued scan the server just rejected be dropped for good?
    Only when retrying can never change the answer: a malformed payload (400)
    or a student who isn't on the roster (404). Everything else stays queued
@@ -661,12 +648,17 @@ bool isPermanentScanRejection(int httpCode, const String &body) {
 void reportEnrollUpdate(const String &jobId, const String &status, int fingerId, const String &note, const String &fingerSlot, const String &studentId) {
   if (jobId.length() == 0) return;
 
-  String payload = "{\"id\":\"" + jobId + "\",\"status\":\"" + status + "\"";
-  if (fingerId > 0)       payload += ",\"fid\":"          + String(fingerId);
-  if (note.length())      payload += ",\"note\":\""        + note         + "\"";
-  if (fingerSlot.length()) payload += ",\"finger_slot\":\"" + fingerSlot   + "\"";
-  if (studentId.length()) payload += ",\"student_id\":\""  + studentId    + "\"";
-  payload += "}";
+  // Optional fields stay omitted (not null) when unset -- update-enrollment-job
+  // branches on their presence.
+  JsonDocument doc;
+  doc["id"]     = jobId;
+  doc["status"] = status;
+  if (fingerId > 0)        doc["fid"]         = fingerId;
+  if (note.length())       doc["note"]        = note;
+  if (fingerSlot.length()) doc["finger_slot"] = fingerSlot;
+  if (studentId.length())  doc["student_id"]  = studentId;
+  String payload;
+  serializeJson(doc, payload);
 
   Serial.printf("reportEnrollUpdate: jobId=%s status=%s fid=%d\n", jobId.c_str(), status.c_str(), fingerId);
   int httpCode = 0; String body;
@@ -1139,19 +1131,24 @@ void checkAndApplyOTA() {
     String body = http.getString();
     http.end();
 
-    // Extract tag_name
-    int tagIdx = body.indexOf("\"tag_name\"");
-    if (tagIdx < 0) { Serial.println("OTA: No tag_name in response"); return; }
-    int q1 = body.indexOf('"', body.indexOf(':', tagIdx) + 1);
-    int q2 = body.indexOf('"', q1 + 1);
-    if (q1 < 0 || q2 < 0) { Serial.println("OTA: Could not parse tag_name"); return; }
-    String latestTag = body.substring(q1 + 1, q2);
+    // The release payload is tens of KB and we need two things from it. The
+    // filter keeps the parsed document tiny instead of materialising every
+    // field of every asset.
+    JsonDocument filter;
+    filter["tag_name"] = true;
+    filter["assets"][0]["browser_download_url"] = true;
+
+    JsonDocument doc;
+    DeserializationError err = deserializeJson(doc, body, DeserializationOption::Filter(filter));
+    if (err) { Serial.printf("OTA: JSON parse failed: %s\n", err.c_str()); return; }
+
+    String latestTag = doc["tag_name"] | "";
+    if (latestTag.length() == 0) { Serial.println("OTA: No tag_name in response"); return; }
 
     // Check this release belongs to this variant
     String expectedPrefix = String(SYSTEM_TYPE) + "-v";
     if (!latestTag.startsWith(expectedPrefix)) {
-      Serial.printf("OTA: Release tag '%s' is not for this variant (%s). Skipping.\n",
-                    latestTag.c_str(), CLASS_ID);
+      Serial.printf("OTA: Release tag '%s' is not for this variant. Skipping.\n", latestTag.c_str());
       return;
     }
 
@@ -1164,17 +1161,10 @@ void checkAndApplyOTA() {
       return;
     }
 
-    // Extract browser_download_url for .bin
-    int searchFrom = 0;
-    while (true) {
-      int keyIdx = body.indexOf("\"browser_download_url\"", searchFrom);
-      if (keyIdx < 0) break;
-      int u1 = body.indexOf('"', body.indexOf(':', keyIdx) + 1);
-      int u2 = body.indexOf('"', u1 + 1);
-      if (u1 < 0 || u2 < 0) break;
-      String candidate = body.substring(u1 + 1, u2);
+    // First .bin asset wins.
+    for (JsonObject asset : doc["assets"].as<JsonArray>()) {
+      String candidate = asset["browser_download_url"] | "";
       if (candidate.endsWith(".bin")) { binUrl = candidate; break; }
-      searchFrom = u2 + 1;
     }
     // body and apiClient destroyed here as scope exits
   }
@@ -1325,49 +1315,34 @@ void EnrollmentTask(void *pvParameters) {
   for (;;) {
     if (WiFi.status() == WL_CONNECTED && CLASS_NAME.length() > 0) {
       Serial.println("EnrollmentTask: polling for enrollment job...");
-      String payload = "{\"class_name\":\"" + jsonEscape(CLASS_NAME) + "\"}";
+      JsonDocument reqDoc;
+      reqDoc["class_name"] = CLASS_NAME;
+      String payload;
+      serializeJson(reqDoc, payload);
       int code = 0; String body = "";
       postJSONToUrl(payload, ENROLL_GET_URL, code, body);
       Serial.printf("EnrollmentTask: HTTP %d body=%s\n", code, body.c_str());
 
-      if (code >= 200 && code < 300 && body.length() && body.indexOf("\"job\":null") < 0) {
-        // Helper: extract a quoted string field from JSON
-        auto extractStr = [&](const String &key) -> String {
-          int p = body.indexOf("\"" + key + "\"");
-          if (p < 0) return "";
-          int colon = body.indexOf(':', p);
-          if (colon < 0) return "";
-          int valStart = colon + 1;
-          while (valStart < (int)body.length() && body[valStart] == ' ') valStart++;
-          if (body.substring(valStart, valStart + 4) == "null") return "";
-          int q1 = body.indexOf('"', colon);
-          if (q1 < 0) return "";
-          int q2 = body.indexOf('"', q1 + 1);
-          if (q2 < 0) return "";
-          return body.substring(q1 + 1, q2);
-        };
-        // Helper: extract an integer field from JSON
-        auto extractInt = [&](const String &key) -> int {
-          int p = body.indexOf("\"" + key + "\"");
-          if (p < 0) return 0;
-          int colon = body.indexOf(':', p);
-          if (colon < 0) return 0;
-          int numStart = colon + 1;
-          while (numStart < (int)body.length() && body[numStart] == ' ') numStart++;
-          if (body.substring(numStart, numStart + 4) == "null") return 0;
-          int numEnd = numStart;
-          while (numEnd < (int)body.length() && (isdigit(body[numEnd]) || body[numEnd] == '-')) numEnd++;
-          return body.substring(numStart, numEnd).toInt();
-        };
-
+      // Job fields are read from the nested "job" object, not searched for
+      // across the whole body -- the old hand-rolled parser took the first
+      // "id"/"fid" it found anywhere, so any new top-level key could shadow a
+      // job field of the same name.
+      JsonDocument doc;
+      JsonObject jobObj;
+      if (code >= 200 && code < 300 && body.length()) {
+        DeserializationError err = deserializeJson(doc, body);
+        if (err) Serial.printf("EnrollmentTask: JSON parse failed: %s\n", err.c_str());
+        else jobObj = doc["job"].as<JsonObject>();
+      }
+      if (!jobObj.isNull()) {
         EnrollJob job;
-        job.id           = extractStr("id");
-        job.command      = extractStr("command");
-        job.fingerSlot   = extractStr("finger_slot");
-        job.studentId    = extractStr("student_id");
-        job.uniqueId     = extractStr("sid");
-        job.name         = extractStr("fullname");
-        job.requestedFid = extractInt("fid");
+        job.id           = jobObj["id"]          | "";
+        job.command      = jobObj["command"]     | "";
+        job.fingerSlot   = jobObj["finger_slot"] | "";
+        job.studentId    = jobObj["student_id"]  | "";
+        job.uniqueId     = jobObj["sid"]         | "";
+        job.name         = jobObj["fullname"]    | "";
+        job.requestedFid = jobObj["fid"]         | 0;
 
         if (job.id.length() > 0 && job.command.length() > 0) {
           xSemaphoreTake(enrollMutex, portMAX_DELAY);
@@ -1489,7 +1464,16 @@ void FingerprintTask(void *pvParameters) {
           String scanId = makeScanId(studentId);
           String studentName = fidMapName[fid];
           String ts = getRTCTimestamp();
-          String payload = "{\"type\":\"student\",\"sid\":\"" + jsonEscape(studentId) + "\",\"scan_id\":\"" + jsonEscape(scanId) + "\",\"timestamp\":\"" + jsonEscape(ts) + "\"}";
+          // serializeJson writes compact JSON (no spaces), which
+          // parsePayloadAgeSec relies on when it scans queued lines for
+          // "timestamp":" -- keep it compact.
+          JsonDocument doc;
+          doc["type"]      = "student";
+          doc["sid"]       = studentId;
+          doc["scan_id"]   = scanId;
+          doc["timestamp"] = ts;
+          String payload;
+          serializeJson(doc, payload);
           vTaskDelay(feedbackDuration / portTICK_PERIOD_MS);
           showReadyState();
           queueAndSignal(payload);
