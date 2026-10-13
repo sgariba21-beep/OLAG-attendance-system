@@ -27,7 +27,7 @@ String CLASS_ID   = "";
 String CLASS_NAME = "";
 
 /* ========= OTA CONFIG ========= */
-#define FIRMWARE_VERSION     "1.8.0"          // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash. 1.6.0: deleting one finger deletes THAT finger's slot. 1.7.0: won't enroll over an occupied sensor slot unless approved. 1.8.0: server-reachability + heap watchdog)
+#define FIRMWARE_VERSION     "1.9.0"         // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash. 1.6.0: deleting one finger deletes THAT finger's slot. 1.7.0: won't enroll over an occupied sensor slot unless approved. 1.8.0: server-reachability + heap watchdog. 1.9.0: OTA never downgrades; boot check jittered)
 #define OTA_REPO_API         "https://api.github.com/repos/sgariba21-beep/OLAG-attendance-system/releases/latest"
 /* ============================== */
 
@@ -1353,6 +1353,19 @@ static void recoverInflightQueue() {
 }
 
 /* =================== OTA Update =================== */
+/* Parse "MAJOR.MINOR.PATCH"; true only if `latest` is strictly newer than
+   `current`. If either string can't be parsed, fall back to "differs", so a
+   legitimate update is never blocked by a parsing quirk. */
+bool otaIsNewer(const String &latest, const String &current) {
+  int lM = 0, lm = 0, lp = 0, cM = 0, cm = 0, cp = 0;
+  int ln = sscanf(latest.c_str(), "%d.%d.%d", &lM, &lm, &lp);
+  int cn = sscanf(current.c_str(), "%d.%d.%d", &cM, &cm, &cp);
+  if (ln < 1 || cn < 1) return latest != current;
+  if (lM != cM) return lM > cM;
+  if (lm != cm) return lm > cm;
+  return lp > cp;
+}
+
 void checkAndApplyOTA() {
   if (WiFi.status() != WL_CONNECTED) return;
 
@@ -1406,8 +1419,11 @@ void checkAndApplyOTA() {
     String latestVersion = latestTag.substring(expectedPrefix.length());
 
     Serial.printf("OTA: Current=%s  Latest=%s\n", FIRMWARE_VERSION, latestVersion.c_str());
-    if (latestVersion == FIRMWARE_VERSION) {
-      Serial.println("OTA: Firmware is up to date.");
+    // Only a strictly newer version: a mistagged "latest" release must not
+    // silently DOWNGRADE every device (the old check flashed anything that
+    // merely differed).
+    if (!otaIsNewer(latestVersion, FIRMWARE_VERSION)) {
+      Serial.println("OTA: No newer firmware available.");
       return;
     }
 
@@ -1947,8 +1963,15 @@ void setup() {
 
   Serial.println("Tasks created; main loop will idle");
 
-  // OTA check: runs after sensor and tasks are ready so LED feedback works
+  // OTA check: runs after sensor and tasks are ready so LED feedback works.
+  // Random 0-120 s delay first: after a school-wide power cut every device
+  // boots at once, and GitHub allows only 60 unauthenticated API calls per
+  // hour per IP -- the whole school shares one public IP. Scanning works
+  // throughout (the tasks are already running).
   if (WiFi.status() == WL_CONNECTED) {
+    uint32_t jitterMs = esp_random() % 120000UL;
+    Serial.printf("OTA: boot jitter %ums\n", jitterMs);
+    delay(jitterMs);
     checkAndApplyOTA();
   }
 }
