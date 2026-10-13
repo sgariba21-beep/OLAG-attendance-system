@@ -27,7 +27,7 @@ String CLASS_ID   = "";
 String CLASS_NAME = "";
 
 /* ========= OTA CONFIG ========= */
-#define FIRMWARE_VERSION     "1.7.0"           // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash. 1.6.0: deleting one finger deletes THAT finger's slot. 1.7.0: won't enroll over an occupied sensor slot unless approved)
+#define FIRMWARE_VERSION     "1.8.0"          // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash. 1.6.0: deleting one finger deletes THAT finger's slot. 1.7.0: won't enroll over an occupied sensor slot unless approved. 1.8.0: server-reachability + heap watchdog)
 #define OTA_REPO_API         "https://api.github.com/repos/sgariba21-beep/OLAG-attendance-system/releases/latest"
 /* ============================== */
 
@@ -146,6 +146,7 @@ volatile bool enrollmentJobPending = false;
 EnrollJob currentEnrollJob;
 
 volatile bool otaInProgress = false;
+volatile bool enrollmentBusy = false;  // FingerprintTask is running an enrollment job right now
 
 static unsigned long lastScanMillis[MAX_FID + 1];
 static bool fidEverScanned[MAX_FID + 1];
@@ -192,6 +193,13 @@ void flushEnrollReports();
 #define POST_TIMEOUT_MS 30000
 
 bool postJSONToUrl(const String &jsonPayload, const char* targetUrl, int &outHttpCode, String &outBody);
+void markPostResult(bool answered, int httpCode);
+
+/* Watchdog thresholds (see markPostResult / NetworkTask) */
+#define NET_UNREACHABLE_FAILS   5                       // consecutive failed POSTs (link still up) => "no server"
+#define NET_REASSOC_INTERVAL_MS 60000UL                 // while unreachable, force a WiFi re-associate this often
+#define NET_REBOOT_AFTER_MS     (5UL * 60UL * 1000UL)   // unreachable this long on a live link => ESP.restart()
+#define NET_MIN_LARGEST_BLOCK   30000UL                 // largest free heap block below this can't fit a TLS session => reboot
 
 /* ---------------- Implementation ---------------- */
 
@@ -649,13 +657,15 @@ bool postJSONToUrl(const String &jsonPayload, const char* targetUrl, int &outHtt
       // Only a 2xx is success. (A 400 used to count as one, which silently
       // threw away every scan the server rejected.) Callers decide what a
       // non-2xx means for their payload -- see isPermanentScanRejection().
-      if (code >= 200 && code < 300) return true;
+      if (code >= 200 && code < 300) { markPostResult(true, code); return true; }
       if (code >= 500 || code == 429) {
         Serial.printf("Server transient %d; will retry\n", code);
       } else {
         // Any other 4xx: the server answered and will answer the same way
-        // again, so retrying here is pointless.
+        // again, so retrying here is pointless. It IS reachable, though --
+        // a rejected payload must not trip the unreachable watchdog.
         Serial.printf("HTTP %d; not retrying\n", code);
+        markPostResult(true, code);
         return false;
       }
     } else {
@@ -670,7 +680,45 @@ bool postJSONToUrl(const String &jsonPayload, const char* targetUrl, int &outHtt
       Serial.println("Max POST attempts reached");
     }
   }
+  markPostResult(false, outHttpCode);
   return false;
+}
+
+/* ---- Server-reachability watchdog ----
+   The device used to be unable to tell "WiFi associated" from "server
+   reachable": with the link up but every HTTPS call failing (a wedged TLS /
+   socket stack, a stale DHCP lease, a filtering middlebox) it just kept
+   queueing forever. postJSONToUrl feeds every outcome in here; NetworkTask
+   escalates on it. Written from both cores (reportEnrollUpdate runs on
+   Core 1), hence the spinlock. Failures only count while WiFi is up -- a
+   dropped link is a different, already-handled state. */
+portMUX_TYPE  netHealthMux         = portMUX_INITIALIZER_UNLOCKED;
+bool          serverReachable      = true;
+int           consecutivePostFails = 0;
+unsigned long lastPostOkMs         = 0;   // last time the server answered at all (any 2xx/4xx)
+bool          serverAuthRejected   = false;  // last answer was 401: DEVICE_SECRET doesn't match
+
+void markPostResult(bool answered, int httpCode) {
+  if (WiFi.status() != WL_CONNECTED) return;
+  taskENTER_CRITICAL(&netHealthMux);
+  if (answered) {
+    consecutivePostFails = 0;
+    lastPostOkMs = millis();
+    serverReachable = true;
+    serverAuthRejected = (httpCode == 401);
+  } else {
+    if (consecutivePostFails < 100000) consecutivePostFails++;
+    if (consecutivePostFails >= NET_UNREACHABLE_FAILS) serverReachable = false;
+  }
+  taskEXIT_CRITICAL(&netHealthMux);
+}
+
+void getNetHealth(bool &reachable, int &fails, unsigned long &lastOkMs) {
+  taskENTER_CRITICAL(&netHealthMux);
+  reachable = serverReachable;
+  fails     = consecutivePostFails;
+  lastOkMs  = lastPostOkMs;
+  taskEXIT_CRITICAL(&netHealthMux);
 }
 
 /* Should a queued scan the server just rejected be dropped for good?
@@ -1246,7 +1294,8 @@ void flushQueue() {
 
   Serial.printf("Flushing %u queued records\n", (unsigned)pending.size());
   std::vector<String> keep;
-  for (auto &entry : pending) {
+  for (size_t i = 0; i < pending.size(); i++) {
+    const String &entry = pending[i];
     int httpCode = 0; String body;
     if (postJSONToUrl(entry, SUPABASE_URL, httpCode, body)) {
       Serial.println("flushQueue: sent OK");
@@ -1257,9 +1306,14 @@ void flushQueue() {
       appendScanLog(getRTCTimestamp() + " | DROPPED (HTTP " + String(httpCode) + ") | " + entry);
       continue;
     }
-    Serial.printf("flushQueue: send failed (code=%d). Keeping record.\n", httpCode);
-    keep.push_back(entry);
-    vTaskDelay(200 / portTICK_PERIOD_MS);
+    // A retryable failure (server down, wrong secret, network) will hit the
+    // rest of the batch the same way. Stop here and keep everything left for
+    // the next flush, instead of spending up to a minute of retries+timeouts
+    // per queued scan.
+    Serial.printf("flushQueue: send failed (code=%d). Keeping it and the %u after it.\n",
+                  httpCode, (unsigned)(pending.size() - i - 1));
+    keep.insert(keep.end(), pending.begin() + i, pending.end());
+    break;
   }
 
   // Re-append (not overwrite) whatever needs another try. appendToSPIFFSQueue_locked
@@ -1449,6 +1503,12 @@ void checkAndApplyOTA() {
 }
 /* =================== End OTA =================== */
 
+/* Watchdog reboots must never interrupt a firmware download or a fingerprint
+   enrollment (a student mid-press). */
+bool safeToReboot() {
+  return !otaInProgress && !enrollmentJobPending && !enrollmentBusy;
+}
+
 /* =================== NetworkTask (Core 0) =================== */
 /* Waits for FingerprintTask's "scan queued" signal (queueAndSignal) or the
    periodic 15 s tick, then flushes the SPIFFS queue. Also owns NTP sync,
@@ -1472,7 +1532,14 @@ void NetworkTask(void *pvParameters) {
     // the flush below sends everything in the file regardless.
     while (xSemaphoreTake(memQueueSem, 0) == pdTRUE) {}
 
-    if (WiFi.status() == WL_CONNECTED) {
+    const bool linkUp = (WiFi.status() == WL_CONNECTED);
+    bool reachable = true; int netFails = 0; unsigned long lastOkMs = 0;
+    if (linkUp) getNetHealth(reachable, netFails, lastOkMs);
+    static unsigned long lastReassocMs      = 0;
+    static unsigned long unreachableSinceMs = 0;
+
+    if (linkUp && reachable) {
+      unreachableSinceMs = 0;
       if (!rtcSynced) {
         configTime(0, 0, "pool.ntp.org", "time.nist.gov");
         vTaskDelay(pdMS_TO_TICKS(2000));
@@ -1481,8 +1548,41 @@ void NetworkTask(void *pvParameters) {
       }
       flushQueue();
       flushEnrollReports();
-    } else {
+    } else if (linkUp && !reachable) {
+      // Associated, but the server won't answer -- a wedged TLS/socket stack,
+      // a stale lease, or a filtering middlebox. Keep trying (the next POST
+      // that gets an answer clears this), and escalate.
       rtcSynced = false;
+      const unsigned long now = millis();
+      if (unreachableSinceMs == 0) unreachableSinceMs = now;
+
+      flushQueue();
+      flushEnrollReports();
+
+      // Step 1: force a fresh association now and then -- often clears a
+      // half-wedged supplicant or stale DHCP lease without a reboot.
+      if (now - lastReassocMs > NET_REASSOC_INTERVAL_MS) {
+        lastReassocMs = now;
+        Serial.printf("NetworkTask: server unreachable (%d fails) -- forcing WiFi re-associate\n", netFails);
+        WiFi.disconnect(true);
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        WiFi.begin(wifiSSID.c_str(), wifiPASS.c_str());
+      }
+
+      // Step 2: a live link with no answer for NET_REBOOT_AFTER_MS means the
+      // network stack is wedged; only a reboot clears it. Nothing is lost --
+      // the queue is on flash. Never mid-OTA or mid-enrollment.
+      const bool tooLong = (lastOkMs != 0 && now - lastOkMs > NET_REBOOT_AFTER_MS) ||
+                           (now - unreachableSinceMs > NET_REBOOT_AFTER_MS);
+      if (tooLong && safeToReboot()) {
+        Serial.println("NetworkTask: server unreachable too long -- rebooting to clear the network stack");
+        vTaskDelay(pdMS_TO_TICKS(200));
+        ESP.restart();
+      }
+    } else {
+      // The WiFi link itself is down.
+      rtcSynced = false;
+      unreachableSinceMs = 0;
       Serial.println("NetworkTask: WiFi not connected; attempting reconnect");
       //(full reconnect cycle so it re-scans all APs):
       WiFi.disconnect(true);
@@ -1500,6 +1600,25 @@ void NetworkTask(void *pvParameters) {
         xSemaphoreTake(spiffsMutex, portMAX_DELAY);
         trimSPIFFSQueue_locked();
         xSemaphoreGive(spiffsMutex);
+      }
+    }
+
+    // Heap watch: a heap so fragmented that the largest free block can't hold
+    // a TLS session is an unrecoverable HTTPS wedge -- reboot out of it.
+    {
+      static unsigned long lastHeapCheckMs = 0;
+      const unsigned long now = millis();
+      if (now - lastHeapCheckMs > 60000UL) {
+        lastHeapCheckMs = now;
+        const size_t largest = ESP.getMaxAllocHeap();
+        Serial.printf("Heap: free=%u largest=%u\n", (unsigned)esp_get_free_heap_size(), (unsigned)largest);
+        // 5-minute grace after boot: a real fragmentation wedge takes hours
+        // to build, and a device that merely boots tight must not loop.
+        if (largest < NET_MIN_LARGEST_BLOCK && now > 300000UL && safeToReboot()) {
+          Serial.println("NetworkTask: heap too fragmented for TLS -- rebooting");
+          vTaskDelay(pdMS_TO_TICKS(200));
+          ESP.restart();
+        }
       }
     }
   }
@@ -1597,6 +1716,7 @@ void FingerprintTask(void *pvParameters) {
       if (enrollmentJobPending) {
         xSemaphoreTake(enrollMutex, portMAX_DELAY);
         EnrollJob job = currentEnrollJob;
+        enrollmentBusy = true;  // set before clearing pending: no gap a watchdog reboot could slip into
         enrollmentJobPending = false;
         xSemaphoreGive(enrollMutex);
 
@@ -1624,6 +1744,7 @@ void FingerprintTask(void *pvParameters) {
         } else {
           reportEnrollUpdate(job.id, "failed", -1, "unknown-cmd", "", "");
         }
+        enrollmentBusy = false;
       }
     }
 
