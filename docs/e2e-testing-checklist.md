@@ -19,7 +19,7 @@ until re-tested.
 | 1.3 | Submit valid WiFi credentials + class ID via the portal | Device saves `wifi_creds.json` / `device_config.json` to SPIFFS, reboots, and joins the real network | ☐ Pass ☐ Fail |
 | 1.4 | Check serial monitor (115200 baud) after reboot | Device logs its loaded class ID/name and `FIRMWARE_VERSION` (currently `1.1.5`) on boot | ☐ Pass ☐ Fail |
 | 1.5 | Power-cycle the device again (WiFi creds now saved) | Device skips the captive portal and connects directly to the saved WiFi | ☐ Pass ☐ Fail |
-| 1.6 | Scan a "master" enrolled finger (role = master in fid map) | Device re-launches the captive portal on demand (yellow LED flash x5, then portal) | ☐ Pass ☐ Fail |
+| 1.6 | Scan a "master" enrolled finger (role = master in fid map), lift, and scan it again within 8 s (firmware ≥ 1.4.0; one scan only arms a confirmation) | Device re-launches the captive portal on demand (yellow LED flash x5, then portal) | ☐ Pass ☐ Fail |
 
 ---
 

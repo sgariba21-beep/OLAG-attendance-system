@@ -60,6 +60,7 @@ Biometric classroom attendance tracking system. ESP32 devices with R503 fingerpr
 | Microcontroller | ESP32 (dual-core, 240 MHz) |
 | Fingerprint Sensor | R503 Capacitive |
 | RTC Module | DS3231 |
+| Display (optional) | 1.3" SH1106 128×64 I²C OLED at 0x3C (a 0.96" SSD1306 also works — set `OLED_PANEL_SH1106 0`). The firmware runs headless if it's missing. |
 
 ### Wiring
 
@@ -69,6 +70,28 @@ Biometric classroom attendance tracking system. ESP32 devices with R503 fingerpr
 | R503 RX → ESP32 TX | GPIO 17 |
 | DS3231 SDA | GPIO 21 |
 | DS3231 SCL | GPIO 22 |
+| OLED SDA | GPIO 21 (shared I²C bus with the DS3231) |
+| OLED SCL | GPIO 22 (shared I²C bus with the DS3231) |
+
+### Firmware
+
+Arduino libraries: Adafruit Fingerprint Sensor Library, RTClib, **ArduinoJson v7.x** (v6 won't compile), Adafruit GFX, and **Adafruit SH110X** (or Adafruit SSD1306 for a 0.96" panel). Board: ESP32 Dev Module, default 4 MB partition scheme (the 1.13.x build uses ~94% of the app partition).
+
+Compile-time settings at the top of `ClassAttendance_Current_RTC.ino`:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `OLED_PANEL_SH1106` | `1` | `1` = 1.3" SH1106, `0` = 0.96" SSD1306. The two controllers are not interchangeable. |
+| `OLED_NAME_DISPLAY` | `"first"` | Name on scan cards: `full`, `first`, `initial_last`, `sid` or `none`. Enrollment cards always show the full name. |
+| `OLED_TZ_OFFSET_MIN` | `0` | Clock offset from UTC (Ghana: 0). The RTC keeps UTC. |
+
+What the device shows:
+
+- **Idle:** clock, class name, `Online` / `Offline` / `No server`; while scans can't get through, `N queued` (and `(M lost)` if any were lost for good). The panel sleeps after 2 minutes and wakes on any finger.
+- **Scans:** `SCANNED` + name, then the server's verdict (`PRESENT`, or `NOT LOGGED` with the reason); `SAVED` when offline; `COOLDOWN`, `NO MATCH`, `NOT MAPPED`.
+- **Enrollment:** `PRESS 1/2` → `REMOVE` → `PRESS 2/2` → `ENROLLED`, or the exact failure; delete and clear-all results.
+- **Setup:** the master finger must be scanned **twice within 8 s** (`CONFIRM?`) to open the setup portal, which shows the AP name and address and closes itself after 5 idle minutes.
+- **Problems:** `NO SENSOR`, `AUTH FAIL` (server rejects this device's `DEVICE_SECRET` — reflash it), `NO CLASS` (set the class in the portal), `OTA UPDATE` with progress.
 
 ---
 
@@ -232,4 +255,15 @@ The dashboard is available at `http://localhost:3000`.
 
 ### 3. Flash a device
 
-Open `firmware/ClassAttendance_Current_RTC.ino` in Arduino IDE, fill in WiFi credentials and the Cloudflare Tunnel URL, select the ESP32 board, and upload.
+Copy `firmware/ClassAttendance_Current_RTC/secrets.example.h` to `secrets.h` and set `DEVICE_SECRET` (must match the `DEVICE_SHARED_SECRET` edge-function secret). Open `ClassAttendance_Current_RTC.ino` in Arduino IDE with the libraries listed under [Firmware](#firmware), select the ESP32 board, and upload. On first boot the device opens the `Attendance-Setup` WiFi portal for the network credentials and class.
+
+---
+
+## Rolling out the enrollment fixes + firmware 1.13 (order matters)
+
+1. Apply migrations `20261013120000_enrollment_jobs_reliability`, `20261013120100_clearall_resets_student_slots`, `20261013120200_enrollment_jobs_allow_overwrite` (in that order).
+2. Deploy edge functions `get-enrollment-job`, `update-enrollment-job`, `log-attendance` (all with `verify_jwt = false`, as in `config.toml`).
+3. Deploy the dashboard. It must come **after** step 2: the new dashboard records a finger's slot on delete jobs, and only the new `get-enrollment-job` sends that to devices safely (as `delete_fid`).
+4. Flash or OTA-release the firmware (tag `OLAG-v1.13.1`). Devices on older firmware keep working against the new backend in the meantime.
+
+Bench checklist: [`docs/firmware-1.13-bench-checklist.md`](docs/firmware-1.13-bench-checklist.md).
