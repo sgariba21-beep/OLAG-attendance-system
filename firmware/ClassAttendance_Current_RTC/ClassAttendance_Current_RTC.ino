@@ -1,7 +1,7 @@
 /* 
   ESP32 Attendance client — R503 fingerprint edition (dual-core optimized)
   WITH enrollment polling + master-triggered enrollment mode + fid mapping in SPIFFS
-  (LED: fingerprint-only feedback — green/red briefly; treat HTTP 400 as success)
+  (LED: fingerprint-only feedback — green/red briefly)
   
   IMPORTANT: Edit WIFI_SSID, WIFI_PASS, SUPABASE_URL, CLASS_ID, SCRIPT_AUTH before use.
 */
@@ -27,7 +27,7 @@ String CLASS_ID   = "";
 String CLASS_NAME = "";
 
 /* ========= OTA CONFIG ========= */
-#define FIRMWARE_VERSION     "1.1.5"           // increment this on each flash
+#define FIRMWARE_VERSION     "1.2.0"           // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped)
 #define OTA_REPO_API         "https://api.github.com/repos/sgariba21-beep/OLAG-attendance-system/releases/latest"
 /* ============================== */
 
@@ -55,13 +55,13 @@ String CLASS_NAME = "";
 #define ENROLL_POLL_MS 10000UL  // normal poll interval
 #define ENROLL_POLL_FAST_MS 2000UL  // fast poll interval after a job is found
 #define QUEUE_FILE "/queue.txt"
+#define QUEUE_INFLIGHT_FILE "/queue_inflight.txt"  // flushQueue's snapshot while it sends (rotate-then-process)
 #define FID_MAP_FILE "/fid_map.csv" // csv lines: fid,uniqueId,role,name
 #define WIFI_CREDS_FILE "/wifi_creds.json"
 #define AP_SSID         "Attendance-Setup"
 #define AP_PASS         "setup1234"
 #define DNS_PORT        53
-#define QUEUE_MAX_ENTRIES   200          // in-memory queue: drop oldest if exceeds this
-#define QUEUE_MAX_AGE_MS    (7UL * 24 * 3600 * 1000)  // discard entries older than 7 days (both queues)
+#define QUEUE_MAX_AGE_MS    (7UL * 24 * 3600 * 1000)  // discard queued scans older than 7 days
 #define QUEUE_MAX_SPIFFS_ENTRIES       1000                    // SPIFFS queue: hard cap on entry count
 #define QUEUE_MAX_SPIFFS_BYTES         (256UL * 1024UL)       // SPIFFS queue: hard cap on total bytes (256 KB)
 #define QUEUE_SPIFFS_TRIM_INTERVAL_MS  (5UL * 60UL * 1000UL)  // run SPIFFS trim at most this often while offline (5 minutes)
@@ -80,7 +80,6 @@ String CLASS_NAME = "";
 #include <SPIFFS.h>
 #include <time.h>
 #include <vector>
-#include <deque>
 #include <string>
 #include <Adafruit_Fingerprint.h>
 #include <Wire.h>
@@ -104,7 +103,9 @@ HardwareSerial r503Serial(2);
 Adafruit_Fingerprint finger = Adafruit_Fingerprint(&r503Serial);
 
 /* Globals */
-SemaphoreHandle_t memQueueMutex = NULL;
+// The SPIFFS queue file is the only queue (there is no in-memory copy any more);
+// spiffsMutex guards it. memQueueSem is just a wake-up signal: FingerprintTask
+// gives it after queueing a scan so NetworkTask sends it right away.
 SemaphoreHandle_t memQueueSem = NULL;
 SemaphoreHandle_t spiffsMutex = NULL;
 SemaphoreHandle_t enrollMutex = NULL;
@@ -117,7 +118,6 @@ TaskHandle_t hFingerprint = NULL;
 TaskHandle_t hNetwork     = NULL;
 TaskHandle_t hEnrollment  = NULL;
 
-std::deque<String> memQueue; // in-memory queue for attendance payloads
 std::vector<String> fidMap;  // index 0 unused; fidMap[fid] == uniqueId (or empty)
 std::vector<String> fidMapRole; // role per fid
 std::vector<String> fidMapName; // name per fid
@@ -145,7 +145,7 @@ void showReadyState();
 void setSensorLED(uint8_t mode, uint8_t speed, uint8_t color);
 int fingerSearch();
 String makeScanId(const String &id);
-void sendOrQueuePayload(const String &payloadJson);
+void queueAndSignal(const String &payloadJson);
 bool initFS();
 bool loadFidMapFromFS();
 bool saveFidMapToFS();
@@ -163,16 +163,15 @@ String getRTCTimestamp();
 bool parsePayloadAgeSec(const String &payload, long nowEpoch, long &outAgeSec);
 void trimSPIFFSQueue_locked();
 bool appendToSPIFFSQueue_locked(const String &line);
-void trimQueue();
+void flushQueue();
+static void recoverInflightQueue();
 
-/* Networking helpers (copied/kept similar to your original) */
+/* Networking helpers */
 #define POST_MAX_RETRIES 3
 #define POST_BASE_DELAY_MS 500
 #define POST_TIMEOUT_MS 30000
 
 bool postJSONToUrl(const String &jsonPayload, const char* targetUrl, int &outHttpCode, String &outBody);
-String urlEncode(const String &str);
-bool sendGETFallback(const String &studentId, const String &date, const String &ts, int &outHttpCode, String &outBody);
 
 /* ---------------- Implementation ---------------- */
 
@@ -597,11 +596,16 @@ bool postJSONToUrl(const String &jsonPayload, const char* targetUrl, int &outHtt
       outBody = http.getString();
       Serial.printf("POST -> code=%d body=%s\n", code, outBody.c_str());
       http.end();
-      if ((code >= 200 && code < 300) || code == 400) return true;
-      if ((code >= 500 && code < 600) || code == 429) {
+      // Only a 2xx is success. (A 400 used to count as one, which silently
+      // threw away every scan the server rejected.) Callers decide what a
+      // non-2xx means for their payload -- see isPermanentScanRejection().
+      if (code >= 200 && code < 300) return true;
+      if (code >= 500 || code == 429) {
         Serial.printf("Server transient %d; will retry\n", code);
       } else {
-        Serial.printf("Permanent HTTP failure %d\n", code);
+        // Any other 4xx: the server answered and will answer the same way
+        // again, so retrying here is pointless.
+        Serial.printf("HTTP %d; not retrying\n", code);
         return false;
       }
     } else {
@@ -637,50 +641,20 @@ String jsonEscape(const String &s) {
   return out;
 }
 
-String urlEncode(const String &str) {
-  String encoded="";
-  char c;
-  for (size_t i=0;i<str.length();i++){
-    c = str[i];
-    if (('a'<=c && c<='z')||('A'<=c&&c<='Z')||('0'<=c&&c<='9')||c=='-'||c=='_'||c=='.'||c=='~') encoded+=c;
-    else if (c==' ') encoded += '+';
-    else {
-      char buf[4];
-      sprintf(buf, "%%%02X", (unsigned char)c);
-      encoded += buf;
-    }
-  }
-  return encoded;
-}
-
-/* GET fallback for client errors (400/404) - same as before */
-bool sendGETFallback(const String &studentId, const String &date, const String &ts, int &outHttpCode, String &outBody) {
-  if (WiFi.status() != WL_CONNECTED) { outHttpCode = -1; outBody = "WiFi not connected"; return false; }
-  String url = String(SUPABASE_URL) + "?";
-  url += "classId=" + urlEncode(String(CLASS_ID));
-  url += "&className=" + urlEncode(String(CLASS_NAME));
-  if (studentId.length()) url += "&studentId=" + urlEncode(studentId);
-  if (date.length())      url += "&date=" + urlEncode(date);
-  if (ts.length())        url += "&ts=" + urlEncode(ts);
-
-  WiFiClientSecure client; client.setCACert(ROOT_CA_BUNDLE);
-  HTTPClient http;
-  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-  http.setTimeout(20000);
-  if (!http.begin(client, url)) { outHttpCode = -2; outBody = "GET begin failed"; return false; }
-  int code = http.GET();
-  outHttpCode = code;
-  if (code > 0) {
-    outBody = http.getString();
-    Serial.printf("GET -> code=%d body=%s\n", code, outBody.c_str());
-    http.end();
-    return (code >= 200 && code < 300);
-  } else {
-    outBody = http.errorToString(code);
-    Serial.printf("GET client error: %s\n", outBody.c_str());
-    http.end();
-    return false;
-  }
+/* Should a queued scan the server just rejected be dropped for good?
+   Only when retrying can never change the answer: a malformed payload (400)
+   or a student who isn't on the roster (404). Everything else stays queued
+   until it goes through or ages out (QUEUE_MAX_AGE_MS):
+     - network errors, 5xx, 429 -- transient;
+     - 401/403 -- this device's secret doesn't match the server's (e.g. right
+       after a secret rotation). That's fixable by reflashing, and the queued
+       scans are still good, so never throw them away over it;
+     - "No active academic term" -- an admin hasn't activated the term yet.
+       The backend now answers that with a 503; the 404 check below covers a
+       server still running the old log-attendance. */
+bool isPermanentScanRejection(int httpCode, const String &body) {
+  if (httpCode == 404 && body.indexOf("academic term") >= 0) return false;
+  return httpCode == 400 || httpCode == 404 || httpCode == 409 || httpCode == 422;
 }
 
 /* ================== Enrollment support: report update to Supabase ================== */
@@ -1012,198 +986,128 @@ bool appendToSPIFFSQueue_locked(const String &line) {
   return true;
 }
 
-/* Trims in-memory queue: removes entries older than QUEUE_MAX_AGE_MS,
-   then caps at QUEUE_MAX_ENTRIES. CALLER MUST HOLD memQueueMutex. */
-void trimQueue() {
-  long nowEpoch = rtc.now().unixtime();
-  std::deque<String> kept;
-  for (auto &entry : memQueue) {
-    long ageSec = 0;
-    bool parsed = parsePayloadAgeSec(entry, nowEpoch, ageSec);
-    if (entryIsStale(ageSec, parsed)) {
-      Serial.printf("memQueue: dropping stale entry (age=%lds)\n", ageSec);
-      continue;
-    }
-    kept.push_back(entry);
-  }
-  memQueue = kept;
+/* =============== queueAndSignal =============== */
+/* The SPIFFS file is the single source of truth for unsent scans. A scan is
+   appended here (durable across a power cut) and NetworkTask is woken to send
+   it straight away; it only leaves the file once the server has accepted it.
+   Called from FingerprintTask (Core 1).
 
-  while (memQueue.size() > QUEUE_MAX_ENTRIES) {
-    Serial.printf("memQueue full (%u); dropping oldest.\n", (unsigned)memQueue.size());
-    memQueue.pop_front();
-  }
+   This replaced an in-memory queue that ran alongside the file: every online
+   scan was POSTed twice (once from memory, again on the next file flush), and
+   flushQueue() rewrote the file after its sends, clobbering any scan appended
+   while it was busy. */
+void queueAndSignal(const String &payloadJson) {
+  xSemaphoreTake(spiffsMutex, portMAX_DELAY);
+  bool persisted = appendToSPIFFSQueue_locked(payloadJson);
+  xSemaphoreGive(spiffsMutex);
+  if (persisted) Serial.println("[queue] Persisted to SPIFFS: " + payloadJson);
+  // Non-blocking: if NetworkTask is mid-flush the signal stays latched and is
+  // picked up on its next loop.
+  xSemaphoreGive(memQueueSem);
 }
 
-/* =============== sendOrQueuePayload (unchanged but kept) =============== */
-void sendOrQueuePayload(const String &payloadJson) {
-  if (WiFi.status() != WL_CONNECTED) {
-    xSemaphoreTake(spiffsMutex, portMAX_DELAY);
-    if (appendToSPIFFSQueue_locked(payloadJson)) {
-      Serial.println("Queued locally (SPIFFS): " + payloadJson);
-    }
+/* flushQueue: send every queued scan (NetworkTask, Core 0).
+   Rotate-then-process: under the lock, rename QUEUE_FILE to
+   QUEUE_INFLIGHT_FILE and release the lock at once, so FingerprintTask keeps
+   appending new scans to a fresh QUEUE_FILE while the (slow) network sends
+   run unlocked. Whatever still needs retrying is APPENDED back to QUEUE_FILE
+   at the end -- never written over it -- so a scan taken mid-flush can't be
+   lost. If power is cut mid-flush, recoverInflightQueue() merges the orphaned
+   inflight file back on the next boot. */
+void flushQueue() {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  xSemaphoreTake(spiffsMutex, portMAX_DELAY);
+  if (!SPIFFS.exists(QUEUE_FILE)) {
     xSemaphoreGive(spiffsMutex);
     return;
   }
-
-  // Always persist to SPIFFS first so a power cut can never lose a scan.
-  // NetworkTask will delete from SPIFFS once the POST succeeds.
-  xSemaphoreTake(spiffsMutex, portMAX_DELAY);
-  appendToSPIFFSQueue_locked(payloadJson);
+  bool renamed = SPIFFS.rename(QUEUE_FILE, QUEUE_INFLIGHT_FILE);
   xSemaphoreGive(spiffsMutex);
-  Serial.println("[sendOrQueue] Persisted to SPIFFS: " + payloadJson);
-
-  // Also push to memQueue for immediate fast-send attempt.
-  if (xSemaphoreTake(memQueueMutex, (TickType_t)(50 / portTICK_PERIOD_MS)) == pdTRUE) {
-    trimQueue();
-    memQueue.push_back(payloadJson);
-    xSemaphoreGive(memQueueMutex);
-    xSemaphoreGive(memQueueSem);
-    Serial.println("[sendOrQueue] Also pushed to memQueue for immediate send.");
+  if (!renamed) {
+    Serial.println("flushQueue: rotate rename failed");
+    return;
   }
-  else {
-    Serial.println("[sendOrQueue] memQueue mutex timeout; SPIFFS-only path active.");
-  }
-}
 
-/* flushQueue: attempt to send queued entries (used by NetworkTask).
-   Also opportunistically drops stale entries (age > QUEUE_MAX_AGE_MS) during read,
-   and enforces count/byte caps on the rewritten tail. */
-void flushQueue() {
-  if (WiFi.status() != WL_CONNECTED) return;
+  // No lock needed from here on for the inflight file: only this function
+  // (and recoverInflightQueue(), before any task exists) touches it.
   std::vector<String> pending;
   size_t droppedStale = 0;
   long nowEpoch = rtc.now().unixtime();
 
-  xSemaphoreTake(spiffsMutex, portMAX_DELAY);
-  File f = SPIFFS.open(QUEUE_FILE, FILE_READ);
-  if (!f) { xSemaphoreGive(spiffsMutex); return; }
-  while (f.available()) {
-    String ln = f.readStringUntil('\n');
-    ln.trim();
-    if (!ln.length()) continue;
-    long ageSec = 0;
-    bool parsed = parsePayloadAgeSec(ln, nowEpoch, ageSec);
-    if (entryIsStale(ageSec, parsed)) { droppedStale++; continue; }
-    pending.push_back(ln);
+  File f = SPIFFS.open(QUEUE_INFLIGHT_FILE, FILE_READ);
+  if (f) {
+    while (f.available()) {
+      String ln = f.readStringUntil('\n');
+      ln.trim();
+      if (!ln.length()) continue;
+      long ageSec = 0;
+      bool parsed = parsePayloadAgeSec(ln, nowEpoch, ageSec);
+      if (entryIsStale(ageSec, parsed)) { droppedStale++; continue; }
+      pending.push_back(ln);
+    }
+    f.close();
   }
-  f.close();
-  xSemaphoreGive(spiffsMutex);
-
   if (droppedStale) {
     Serial.printf("flushQueue: dropped %u stale entries on read\n", (unsigned)droppedStale);
   }
   if (pending.empty()) {
-    // If stale entries were all we had, remove the now-empty file
-    if (droppedStale) {
-      xSemaphoreTake(spiffsMutex, portMAX_DELAY);
-      SPIFFS.remove(QUEUE_FILE);
-      xSemaphoreGive(spiffsMutex);
-    }
+    SPIFFS.remove(QUEUE_INFLIGHT_FILE);
     return;
   }
+
   Serial.printf("Flushing %u queued records\n", (unsigned)pending.size());
   std::vector<String> keep;
   for (auto &entry : pending) {
     int httpCode = 0; String body;
-    bool ok = postJSONToUrl(entry, SUPABASE_URL, httpCode, body);
-    if (ok) {
-      Serial.printf("flushQueue: sent OK and removed from SPIFFS: %s\n", entry.c_str());
+    if (postJSONToUrl(entry, SUPABASE_URL, httpCode, body)) {
+      Serial.println("flushQueue: sent OK");
       continue;
     }
-    if (httpCode == 400 || httpCode == 404) {
-      // attempt GET fallback
-      String studentId="", date="", ts="";
-      int p = entry.indexOf("\"studentId\"");
-      if (p >= 0) {
-        int colon = entry.indexOf(':', p);
-        int q = entry.indexOf('"', colon);
-        if (q >= 0) {
-          int q2 = entry.indexOf('"', q+1);
-          if (q2 >= 0) studentId = entry.substring(q+1,q2);
-        }
-      }
-      p = entry.indexOf("\"date\"");
-      if (p >= 0) {
-        int colon = entry.indexOf(':', p);
-        int q = entry.indexOf('"', colon);
-        if (q >= 0) {
-          int q2 = entry.indexOf('"', q+1);
-          if (q2 >= 0) date = entry.substring(q+1,q2);
-        }
-      }
-      p = entry.indexOf("\"ts\"");
-      if (p >= 0) {
-        int colon = entry.indexOf(':', p);
-        int q = entry.indexOf('"', colon);
-        if (q >= 0) {
-          int q2 = entry.indexOf('"', q+1);
-          if (q2 >= 0) ts = entry.substring(q+1,q2);
-        }
-      }
-
-      int gCode=0; String gBody;
-      if (sendGETFallback(studentId, date, ts, gCode, gBody)) {
-        Serial.println("Queued record sent OK via GET fallback");
-        continue;
-      } else {
-        Serial.printf("Queued GET fallback failed (code=%d). Keeping record.\n", gCode);
-        keep.push_back(entry);
-        continue;
-      }
+    if (isPermanentScanRejection(httpCode, body)) {
+      Serial.printf("flushQueue: rejected for good (code=%d). Dropping: %s\n", httpCode, entry.c_str());
+      appendScanLog(getRTCTimestamp() + " | DROPPED (HTTP " + String(httpCode) + ") | " + entry);
+      continue;
     }
-
-    // transient -> keep
-    Serial.printf("Queued send failed (code=%d). Keeping record.\n", httpCode);
+    Serial.printf("flushQueue: send failed (code=%d). Keeping record.\n", httpCode);
     keep.push_back(entry);
     vTaskDelay(200 / portTICK_PERIOD_MS);
   }
 
-  // Enforce count cap on the tail we're about to rewrite
-  size_t capDroppedCount = 0;
-  if (keep.size() > QUEUE_MAX_SPIFFS_ENTRIES) {
-    capDroppedCount = keep.size() - QUEUE_MAX_SPIFFS_ENTRIES;
-    keep.erase(keep.begin(), keep.begin() + capDroppedCount);
-  }
-  // Enforce byte cap (keep newest that fit)
-  size_t capDroppedBytes = 0;
-  {
-    size_t totalBytes = 0;
-    size_t firstKeep = 0;
-    bool byteCapHit = false;
-    for (size_t i = keep.size(); i > 0; --i) {
-      size_t idx = i - 1;
-      totalBytes += keep[idx].length() + 1;
-      if (totalBytes > QUEUE_MAX_SPIFFS_BYTES) {
-        firstKeep = idx + 1;
-        byteCapHit = true;
-        break;
-      }
-    }
-    if (byteCapHit && firstKeep > 0) {
-      capDroppedBytes = firstKeep;
-      keep.erase(keep.begin(), keep.begin() + firstKeep);
-    }
-  }
-  if (capDroppedCount || capDroppedBytes) {
-    Serial.printf("flushQueue: cap enforced (count-dropped=%u bytes-dropped=%u)\n",
-                  (unsigned)capDroppedCount, (unsigned)capDroppedBytes);
+  // Re-append (not overwrite) whatever needs another try. appendToSPIFFSQueue_locked
+  // enforces the byte cap as it goes, so a huge backlog can't overrun flash.
+  if (!keep.empty()) {
+    xSemaphoreTake(spiffsMutex, portMAX_DELAY);
+    for (auto &ln : keep) appendToSPIFFSQueue_locked(ln);
+    xSemaphoreGive(spiffsMutex);
+    Serial.printf("flushQueue: re-queued %u records\n", (unsigned)keep.size());
+  } else {
+    Serial.println("Queue cleared.");
   }
 
-  xSemaphoreTake(spiffsMutex, portMAX_DELAY);
-  if (keep.empty()) {
-    SPIFFS.remove(QUEUE_FILE);
-    Serial.println("Queue cleared.");
-  } else {
-    File wf = SPIFFS.open(QUEUE_FILE, FILE_WRITE);
-    if (wf) {
-      for (auto &ln : keep) wf.println(ln);
-      wf.close();
-      Serial.printf("Queue retained %u records\n", (unsigned)keep.size());
-    } else {
-      Serial.println("flushQueue: rewrite failed to open");
-    }
+  // Fully processed. A crash before this line just means recoverInflightQueue()
+  // replays the batch on the next boot; the server de-duplicates by scan_id.
+  SPIFFS.remove(QUEUE_INFLIGHT_FILE);
+}
+
+/* Boot crash-recovery: if power was cut while flushQueue() held the inflight
+   file, merge it back into QUEUE_FILE so those scans are retried, not lost.
+   Runs in setup() before any task exists, so no lock is needed. */
+static void recoverInflightQueue() {
+  if (!SPIFFS.exists(QUEUE_INFLIGHT_FILE)) return;
+  Serial.println("Boot recovery: merging inflight queue into live queue");
+  File inf = SPIFFS.open(QUEUE_INFLIGHT_FILE, FILE_READ);
+  if (!inf) { SPIFFS.remove(QUEUE_INFLIGHT_FILE); return; }
+  File live = SPIFFS.open(QUEUE_FILE, FILE_APPEND);
+  if (!live) { inf.close(); return; }  // leave the inflight file for the next boot
+  while (inf.available()) {
+    String ln = inf.readStringUntil('\n');
+    ln.trim();
+    if (ln.length()) live.println(ln);
   }
-  xSemaphoreGive(spiffsMutex);
+  live.close();
+  inf.close();
+  SPIFFS.remove(QUEUE_INFLIGHT_FILE);
 }
 
 /* =================== OTA Update =================== */
@@ -1360,118 +1264,54 @@ void checkAndApplyOTA() {
 /* =================== End OTA =================== */
 
 /* =================== NetworkTask (Core 0) =================== */
+/* Waits for FingerprintTask's "scan queued" signal (queueAndSignal) or the
+   periodic 15 s tick, then flushes the SPIFFS queue. Also owns NTP sync,
+   WiFi reconnects, and offline queue trimming. */
 void NetworkTask(void *pvParameters) {
   const TickType_t flushIntervalTicks = pdMS_TO_TICKS(15000); // 15s
   esp_task_wdt_delete(NULL); // this task does long HTTP calls; remove from watchdog
+  static bool rtcSynced = false;
+
   // On boot, flush any SPIFFS-queued records immediately without waiting for the interval.
   if (WiFi.status() == WL_CONNECTED) {
     Serial.println("NetworkTask: boot flush — sending any queued records.");
     flushQueue();
   }
+
   for (;;) {
-    // Process any in-memory queued payloads
-    String payload = "";
-    bool hadPayload = false;
-    if (xSemaphoreTake(memQueueMutex, (TickType_t)(10 / portTICK_PERIOD_MS)) == pdTRUE) {
-      if (!memQueue.empty()) {
-        payload = memQueue.front();
-        memQueue.pop_front();
-        hadPayload = true;
-      }
-      xSemaphoreGive(memQueueMutex);
-    }
+    // pdTRUE = a scan was just queued; pdFALSE = the 15 s tick. Either way, flush.
+    xSemaphoreTake(memQueueSem, flushIntervalTicks);
+    // Swallow signals that stacked up while the last flush was running --
+    // the flush below sends everything in the file regardless.
+    while (xSemaphoreTake(memQueueSem, 0) == pdTRUE) {}
 
-    if (hadPayload) {
-      Serial.println("NetworkTask: sending payload from memQueue");
-      int httpCode = 0; String body;
-      bool ok = postJSONToUrl(payload, SUPABASE_URL, httpCode, body);
-      if (ok) {
-        Serial.println("NetworkTask: POST OK — SPIFFS flush will clear persisted copy.");
-      } else {
-        if (httpCode == 400 || httpCode == 404) {
-          // GET fallback
-          String studentId="", date="", ts="";
-          int p = payload.indexOf("\"studentId\"");
-          if (p>=0) {
-            int colon = payload.indexOf(':', p);
-            int q = payload.indexOf('"', colon);
-            if (q>=0) {
-              int q2 = payload.indexOf('"', q+1);
-              if (q2>=0) studentId = payload.substring(q+1,q2);
-            }
-          }
-          p = payload.indexOf("\"date\"");
-          if (p>=0) {
-            int colon = payload.indexOf(':', p);
-            int q = payload.indexOf('"', colon);
-            if (q>=0) {
-              int q2 = payload.indexOf('"', q+1);
-              if (q2>=0) date = payload.substring(q+1,q2);
-            }
-          }
-          p = payload.indexOf("\"ts\"");
-          if (p>=0) {
-            int colon = payload.indexOf(':', p);
-            int q = payload.indexOf('"', colon);
-            if (q>=0) {
-              int q2 = payload.indexOf('"', q+1);
-              if (q2>=0) ts = payload.substring(q+1,q2);
-            }
-          }
-          int gCode=0; String gBody;
-          bool got = sendGETFallback(studentId, date, ts, gCode, gBody);
-          if (got) {
-            Serial.println("NetworkTask: GET fallback success");
-          } else {
-            Serial.printf("NetworkTask: GET fallback failed (code=%d). Queuing for retry.\n", gCode);
-            xSemaphoreTake(spiffsMutex, portMAX_DELAY);
-            appendToSPIFFSQueue_locked(payload);
-            xSemaphoreGive(spiffsMutex);
-          }
-        } else {
-          Serial.printf("NetworkTask: POST failed (code=%d). Queuing for retry.\n", httpCode);
-          xSemaphoreTake(spiffsMutex, portMAX_DELAY);
-          appendToSPIFFSQueue_locked(payload);
-          xSemaphoreGive(spiffsMutex);
-        }
+    if (WiFi.status() == WL_CONNECTED) {
+      if (!rtcSynced) {
+        configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        syncRTCFromNTP();
+        rtcSynced = true;
       }
-      continue;
-    }
-
-    if (xSemaphoreTake(memQueueSem, flushIntervalTicks) == pdTRUE) {
-      continue;
+      flushQueue();
     } else {
-      static bool rtcSynced = false;
+      rtcSynced = false;
+      Serial.println("NetworkTask: WiFi not connected; attempting reconnect");
+      //(full reconnect cycle so it re-scans all APs):
+      WiFi.disconnect(true);
+      vTaskDelay(pdMS_TO_TICKS(1000));
+      WiFi.begin(wifiSSID.c_str(), wifiPASS.c_str());
 
-      if (WiFi.status() == WL_CONNECTED) {
-        if (!rtcSynced) {
-          configTime(0, 0, "pool.ntp.org", "time.nist.gov");
-          vTaskDelay(pdMS_TO_TICKS(2000));
-          syncRTCFromNTP();
-          rtcSynced = true;
-        }
-        flushQueue();
-      }
-      else {
-        rtcSynced = false;
-        Serial.println("NetworkTask: WiFi not connected; attempting reconnect");
-        //(full reconnect cycle so it re-scans all APs):
-        WiFi.disconnect(true);
-        vTaskDelay(pdMS_TO_TICKS(1000));
-        WiFi.begin(wifiSSID.c_str(), wifiPASS.c_str());
-      
-        // While offline, flushQueue isn't running so age-based trimming
-        // wouldn't otherwise happen. Run a periodic SPIFFS trim to keep
-        // flash healthy across long WiFi outages.
-        static unsigned long lastSPIFFSTrimMs = 0;
-        unsigned long nowMs = millis();
-        if (lastSPIFFSTrimMs == 0 ||
-            (nowMs - lastSPIFFSTrimMs) > QUEUE_SPIFFS_TRIM_INTERVAL_MS) {
-          lastSPIFFSTrimMs = nowMs;
-          xSemaphoreTake(spiffsMutex, portMAX_DELAY);
-          trimSPIFFSQueue_locked();
-          xSemaphoreGive(spiffsMutex);
-        }
+      // While offline, flushQueue isn't running so age-based trimming
+      // wouldn't otherwise happen. Run a periodic SPIFFS trim to keep
+      // flash healthy across long WiFi outages.
+      static unsigned long lastSPIFFSTrimMs = 0;
+      unsigned long nowMs = millis();
+      if (lastSPIFFSTrimMs == 0 ||
+          (nowMs - lastSPIFFSTrimMs) > QUEUE_SPIFFS_TRIM_INTERVAL_MS) {
+        lastSPIFFSTrimMs = nowMs;
+        xSemaphoreTake(spiffsMutex, portMAX_DELAY);
+        trimSPIFFSQueue_locked();
+        xSemaphoreGive(spiffsMutex);
       }
     }
   }
@@ -1641,32 +1481,20 @@ void FingerprintTask(void *pvParameters) {
       } else {
         // Decide class using the stored role. If there is a stored mapping:
         if (mapped.length()) {
-          if (role == "teacher") {
-            // Teacher path: send teacher payload using the mapped uniqueId
-            String teacherId = mapped;
-            setSensorLED(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_GREEN);
-            String scanId = makeScanId(teacherId);
-            String ts = getRTCTimestamp();
-            String payload = "{\"type\":\"teacher\",""\"classId\":\"" + String(CLASS_ID) + "\",""\"teacherId\":\"" + teacherId + "\",""\"timestamp\":\"" + ts + "\",""\"scanId\":\"" + scanId + "\"}";
-            vTaskDelay(feedbackDuration / portTICK_PERIOD_MS);
-            showReadyState();
-            sendOrQueuePayload(payload);
-            appendScanLog(getRTCTimestamp() + " | fid=" + String(fid) + " | SENT_TEACHER | id=" + teacherId);
-            vTaskDelay(200 / portTICK_PERIOD_MS);
-          } else {
-            // Default to student path (role == "student" or unknown)
-            String studentId = mapped;
-            setSensorLED(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_GREEN);
-            String scanId = makeScanId(studentId);
-            String studentName = fidMapName[fid];
-            String ts = getRTCTimestamp();
-            String payload = "{\"type\":\"student\",\"sid\":\"" + jsonEscape(studentId) + "\",\"scan_id\":\"" + jsonEscape(scanId) + "\",\"timestamp\":\"" + jsonEscape(ts) + "\"}";
-            vTaskDelay(feedbackDuration / portTICK_PERIOD_MS);
-            showReadyState();
-            sendOrQueuePayload(payload);
-            appendScanLog(getRTCTimestamp() + " | fid=" + String(fid) + " | SENT_STUDENT | id=" + studentId + " | name=" + studentName);
-            vTaskDelay(200 / portTICK_PERIOD_MS);
-          }
+          // Every non-master mapping is a student (the dashboard only enrolls
+          // students and masters; the old "teacher" payload was never accepted
+          // by log-attendance).
+          String studentId = mapped;
+          setSensorLED(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_GREEN);
+          String scanId = makeScanId(studentId);
+          String studentName = fidMapName[fid];
+          String ts = getRTCTimestamp();
+          String payload = "{\"type\":\"student\",\"sid\":\"" + jsonEscape(studentId) + "\",\"scan_id\":\"" + jsonEscape(scanId) + "\",\"timestamp\":\"" + jsonEscape(ts) + "\"}";
+          vTaskDelay(feedbackDuration / portTICK_PERIOD_MS);
+          showReadyState();
+          queueAndSignal(payload);
+          appendScanLog(getRTCTimestamp() + " | fid=" + String(fid) + " | SENT_STUDENT | id=" + studentId + " | name=" + studentName);
+          vTaskDelay(200 / portTICK_PERIOD_MS);
         } else {
           Serial.printf("Matched fingerID %d but no mapping configured. Ignoring.\n", fid);
           setSensorLED(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_RED);
@@ -1706,17 +1534,17 @@ void setup() {
   Serial.begin(115200);
   delay(200);
 
-  memQueueMutex = xSemaphoreCreateMutex();
   memQueueSem = xSemaphoreCreateBinary();
   spiffsMutex = xSemaphoreCreateMutex();
   enrollMutex = xSemaphoreCreateMutex();
   enrollSem = xSemaphoreCreateBinary();
-  if (!memQueueMutex || !memQueueSem || !spiffsMutex || !enrollMutex || !enrollSem) {
+  if (!memQueueSem || !spiffsMutex || !enrollMutex || !enrollSem) {
     Serial.println("Failed to create RTOS primitives");
     while (1) delay(1000);
   }
 
   if (!initFS()) Serial.println("SPIFFS failed");
+  recoverInflightQueue();  // merge a flush interrupted by a power cut back into the queue
 
   if (!loadDeviceConfig()) {
     Serial.println("No device config found — identity will be set via captive portal.");
