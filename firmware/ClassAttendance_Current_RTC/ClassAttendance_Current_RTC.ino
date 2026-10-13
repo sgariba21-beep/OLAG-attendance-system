@@ -27,7 +27,7 @@ String CLASS_ID   = "";
 String CLASS_NAME = "";
 
 /* ========= OTA CONFIG ========= */
-#define FIRMWARE_VERSION     "1.12.0"        // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash. 1.6.0: deleting one finger deletes THAT finger's slot. 1.7.0: won't enroll over an occupied sensor slot unless approved. 1.8.0: server-reachability + heap watchdog. 1.9.0: OTA never downgrades; boot check jittered. 1.10.0: OLED -- boot splash + idle clock screen. 1.11.0: OLED scan cards with the server's verdict. 1.12.0: OLED enrollment, master-confirm and setup-portal screens)
+#define FIRMWARE_VERSION     "1.13.0"        // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash. 1.6.0: deleting one finger deletes THAT finger's slot. 1.7.0: won't enroll over an occupied sensor slot unless approved. 1.8.0: server-reachability + heap watchdog. 1.9.0: OTA never downgrades; boot check jittered. 1.10.0: OLED -- boot splash + idle clock screen. 1.11.0: OLED scan cards with the server's verdict. 1.12.0: OLED enrollment, master-confirm and setup-portal screens. 1.13.0: OLED status screens -- offline banner, OTA progress, NO SENSOR / AUTH FAIL / NO CLASS)
 #define OTA_REPO_API         "https://api.github.com/repos/sgariba21-beep/OLAG-attendance-system/releases/latest"
 /* ============================== */
 
@@ -231,6 +231,20 @@ String        verdictScanId   = "";
 String        verdictHeadline = "";
 String        verdictReason   = "";
 
+/* Unsent-scan count + scans lost for good, for the offline banner. Kept in RAM
+   and adjusted by whoever adds/removes queue lines (both cores, so under
+   displayMutex) -- never recounted from SPIFFS on repaint. Seeded from disk
+   once at boot. "Lost" counts only real data loss: aged out, rejected for
+   good, or evicted by the size caps -- never a successful send. */
+long queueDepth         = 0;
+long droppedRecordCount = 0;
+
+/* Tier 2 (blocked): a setup problem that stops part of normal work. One at a
+   time, by priority; NetworkTask re-evaluates it every loop. */
+enum BlockedReason { BLOCKED_NONE, BLOCKED_NO_SENSOR, BLOCKED_AUTH, BLOCKED_NO_CLASS };
+BlockedReason currentBlockedReason = BLOCKED_NONE;  // NetworkTask only
+bool          sensorMissing        = false;          // set once in setupFingerprint()
+
 /* The scan FingerprintTask is waiting on a verdict for (Core 1 only). */
 String        pendingScanId         = "";
 String        pendingScanName       = "";
@@ -285,6 +299,9 @@ String sanitizeForDisplay(const String &s);
 void postScanVerdict(const String &entryPayload, bool ok, int httpCode, const String &body);
 void checkScanVerdict();
 String resolveScanCardName(const String &name, const String &sid);
+void queueDepthAdjust(long delta);
+void droppedCountAdjust(long delta);
+void getQueueStats(long &depth, long &dropped);
 
 /* Watchdog thresholds (see markPostResult / NetworkTask) */
 #define NET_UNREACHABLE_FAILS   5                       // consecutive failed POSTs (link still up) => "no server"
@@ -558,8 +575,10 @@ void setupFingerprint() {
   delay(100);
   if (finger.verifyPassword()) {
     Serial.println("Found fingerprint sensor");
+    sensorMissing = false;
   } else {
     Serial.println("Fingerprint sensor not found :(");
+    sensorMissing = true;  // shown as NO SENSOR by updateStatusScreens()
   }
   finger.getParameters();
   Serial.print("Template count: "); Serial.println(finger.templateCount);
@@ -853,6 +872,48 @@ void clearDisplayState(DisplayTier tier) {
   xSemaphoreGive(displayMutex);
 }
 
+// Queue counters for the offline banner (see queueDepth). Callers pass deltas
+// they already know -- nothing here re-reads SPIFFS.
+void queueDepthAdjust(long delta) {
+  if (delta == 0 || !displayMutex) return;
+  xSemaphoreTake(displayMutex, portMAX_DELAY);
+  queueDepth += delta;
+  if (queueDepth < 0) queueDepth = 0;
+  xSemaphoreGive(displayMutex);
+}
+
+void droppedCountAdjust(long delta) {
+  if (delta == 0 || !displayMutex) return;
+  xSemaphoreTake(displayMutex, portMAX_DELAY);
+  droppedRecordCount += delta;
+  xSemaphoreGive(displayMutex);
+}
+
+void getQueueStats(long &depth, long &dropped) {
+  xSemaphoreTake(displayMutex, portMAX_DELAY);
+  depth = queueDepth;
+  dropped = droppedRecordCount;
+  xSemaphoreGive(displayMutex);
+}
+
+// NetworkTask only. Deduped, so calling it every loop doesn't redraw.
+void setBlockedReason(BlockedReason reason) {
+  if (reason == currentBlockedReason) return;
+  currentBlockedReason = reason;
+  switch (reason) {
+    case BLOCKED_NONE:      clearDisplayState(TIER_BLOCKED); break;
+    case BLOCKED_NO_SENSOR: postDisplayState(TIER_BLOCKED, 0, "NO SENSOR", "Fingerprint sensor", "not found"); break;
+    // 401 from the server: this device's DEVICE_SECRET doesn't match the
+    // project's (e.g. flashed before a secret rotation). Scans keep queueing
+    // and go through once it's reflashed -- but without this screen the
+    // device just looks "Online" while nothing reaches the dashboard.
+    case BLOCKED_AUTH:      postDisplayState(TIER_BLOCKED, 0, "AUTH FAIL", "Server rejects key", "Reflash device"); break;
+    // No class name: the device can't fetch enrollment jobs (it's looked up
+    // by class). Scanning still works.
+    case BLOCKED_NO_CLASS:  postDisplayState(TIER_BLOCKED, 0, "NO CLASS", "Set it in setup:", "master finger x2"); break;
+  }
+}
+
 // Called on any real finger contact: wakes the panel and restarts the sleep timer.
 void noteDisplayActivity() {
   if (!displayMutex) return;
@@ -1057,6 +1118,22 @@ void renderIdleScreen() {
   getNetHealth(reachable, fails, lastOk);
   display.setCursor(0, 36);
   display.print(WiFi.status() != WL_CONNECTED ? "Offline" : reachable ? "Online" : "No server");
+
+  // Degraded banner (NetworkTask raises TIER_DEGRADED while scans can't get
+  // through): how many are waiting, and -- only if any -- how many were lost.
+  // The real audience for data loss is the admin on the dashboard; this is
+  // just a hint that something's wrong right now.
+  xSemaphoreTake(displayMutex, portMAX_DELAY);
+  bool degraded = tierActive[TIER_DEGRADED];
+  xSemaphoreGive(displayMutex);
+  if (degraded) {
+    long depth = 0, dropped = 0;
+    getQueueStats(depth, dropped);
+    String banner = String(depth) + " queued";
+    if (dropped > 0) banner += " (" + String(dropped) + " lost)";
+    display.setCursor(0, 48);
+    display.print(banner);
+  }
 }
 
 // Generic card for tiers whose content lives in tierHeadline/Line2/Line3.
@@ -1646,6 +1723,9 @@ void trimSPIFFSQueue_locked() {
                   (unsigned)totalDropped, (unsigned)droppedAge,
                   (unsigned)droppedCount, (unsigned)droppedBytes,
                   (unsigned)kept.size());
+    // Nothing trimmed here was ever sent: all of it is lost.
+    queueDepthAdjust(-(long)totalDropped);
+    droppedCountAdjust((long)totalDropped);
   }
 }
 
@@ -1691,7 +1771,10 @@ void queueAndSignal(const String &payloadJson) {
   xSemaphoreTake(spiffsMutex, portMAX_DELAY);
   bool persisted = appendToSPIFFSQueue_locked(payloadJson);
   xSemaphoreGive(spiffsMutex);
-  if (persisted) Serial.println("[queue] Persisted to SPIFFS: " + payloadJson);
+  if (persisted) {
+    Serial.println("[queue] Persisted to SPIFFS: " + payloadJson);
+    queueDepthAdjust(1);
+  }
   // Non-blocking: if NetworkTask is mid-flush the signal stays latched and is
   // picked up on its next loop.
   xSemaphoreGive(memQueueSem);
@@ -1741,6 +1824,8 @@ void flushQueue() {
   }
   if (droppedStale) {
     Serial.printf("flushQueue: dropped %u stale entries on read\n", (unsigned)droppedStale);
+    queueDepthAdjust(-(long)droppedStale);
+    droppedCountAdjust((long)droppedStale);
   }
   if (pending.empty()) {
     SPIFFS.remove(QUEUE_INFLIGHT_FILE);
@@ -1755,12 +1840,15 @@ void flushQueue() {
     if (postJSONToUrl(entry, SUPABASE_URL, httpCode, body)) {
       Serial.println("flushQueue: sent OK");
       postScanVerdict(entry, true, httpCode, body);
+      queueDepthAdjust(-1);
       continue;
     }
     if (isPermanentScanRejection(httpCode, body)) {
       Serial.printf("flushQueue: rejected for good (code=%d). Dropping: %s\n", httpCode, entry.c_str());
       appendScanLog(getRTCTimestamp() + " | DROPPED (HTTP " + String(httpCode) + ") | " + entry);
       postScanVerdict(entry, false, httpCode, body);
+      queueDepthAdjust(-1);
+      droppedCountAdjust(1);
       continue;
     }
     // A retryable failure (server down, wrong secret, network) will hit the
@@ -1807,6 +1895,22 @@ static void recoverInflightQueue() {
   live.close();
   inf.close();
   SPIFFS.remove(QUEUE_INFLIGHT_FILE);
+}
+
+/* Boot only, after recoverInflightQueue(): seed the in-RAM queue counter from
+   what's on disk. The one place the queue is counted by reading SPIFFS. */
+static void seedQueueDepthFromDisk() {
+  queueDepth = 0;
+  if (!SPIFFS.exists(QUEUE_FILE)) return;
+  File f = SPIFFS.open(QUEUE_FILE, FILE_READ);
+  if (!f) return;
+  while (f.available()) {
+    String ln = f.readStringUntil('\n');
+    ln.trim();
+    if (ln.length()) queueDepth++;
+  }
+  f.close();
+  Serial.printf("Queue depth at boot: %ld\n", queueDepth);
 }
 
 /* =================== OTA Update =================== */
@@ -1897,6 +2001,10 @@ void checkAndApplyOTA() {
   Serial.printf("OTA: Free heap before download: %u bytes\n", esp_get_free_heap_size());
 
   otaInProgress = true;
+  // checkAndApplyOTA() runs from setup() (loopTask), a different task from
+  // FingerprintTask, so it posts to the mailbox and FingerprintTask -- whose
+  // render loop keeps running during OTA -- draws it.
+  postDisplayState(TIER_TAKEOVER, 0, "OTA UPDATE", "Starting...", "Do not unplug");
   delay(600); // give FingerprintTask time to set the LED before download blocks
 
   // === Scope 2: Redirect resolution ===
@@ -1933,6 +2041,7 @@ void checkAndApplyOTA() {
     if (!binHttp.begin(binClient, binUrl)) {
       Serial.printf("OTA: Failed to begin binary download. Free heap: %u\n", esp_get_free_heap_size());
       otaInProgress = false;
+      clearDisplayState(TIER_TAKEOVER);
       return;
     }
     int binCode = binHttp.GET();
@@ -1940,6 +2049,7 @@ void checkAndApplyOTA() {
       Serial.printf("OTA: Binary download returned %d\n", binCode);
       binHttp.end();
       otaInProgress = false;
+      clearDisplayState(TIER_TAKEOVER);
       return;
     }
 
@@ -1950,9 +2060,23 @@ void checkAndApplyOTA() {
       Serial.printf("OTA: Update.begin failed, error: %s\n", Update.errorString());
       binHttp.end();
       otaInProgress = false;
+      clearDisplayState(TIER_TAKEOVER);
       return;
     }
 
+    // Progress on screen through Update's own hook, alongside the untouched
+    // writeStream() call -- this function is the one place a fault isn't
+    // remotely recoverable, so the download/flash path itself stays as is.
+    Update.onProgress([](size_t done, size_t total) {
+      static unsigned long lastUiMs = 0;
+      unsigned long now = millis();
+      if (now - lastUiMs < 500 && done < total) return;  // throttled; always show the final tick
+      lastUiMs = now;
+      char progress[12];
+      if (total > 0) snprintf(progress, sizeof(progress), "%d%%", (int)(100ULL * done / total));
+      else           snprintf(progress, sizeof(progress), "%uKB", (unsigned)(done / 1024));
+      postDisplayState(TIER_TAKEOVER, 0, "OTA UPDATE", progress, "Do not unplug");
+    });
     WiFiClient *stream = binHttp.getStreamPtr();
     size_t written = Update.writeStream(*stream);
     Serial.printf("OTA: Written %u / %d bytes\n", written, contentLen);
@@ -1961,6 +2085,7 @@ void checkAndApplyOTA() {
     if (Update.end()) {
       if (Update.isFinished()) {
         Serial.println("OTA: Update complete! Rebooting...");
+        postDisplayState(TIER_TAKEOVER, 0, "OTA UPDATE", "100%", "Rebooting...");
         setSensorLED(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_GREEN);
         delay(1500);
         ESP.restart();
@@ -1973,6 +2098,7 @@ void checkAndApplyOTA() {
   }
 
   otaInProgress = false;
+  clearDisplayState(TIER_TAKEOVER);
 }
 /* =================== End OTA =================== */
 
@@ -1980,6 +2106,29 @@ void checkAndApplyOTA() {
    enrollment (a student mid-press). */
 bool safeToReboot() {
   return !otaInProgress && !enrollmentJobPending && !enrollmentBusy;
+}
+
+/* NetworkTask: keep the status screens in step with reality. The offline
+   banner (Tier 3) is up whenever scans can't get through -- link down, or
+   link up with the server not answering; the blocked screen (Tier 2) shows
+   the most serious setup problem, if any. Both setters dedupe. */
+void updateStatusScreens() {
+  static bool degradedShown = false;
+  const bool linkUp = (WiFi.status() == WL_CONNECTED);
+  bool reachable = true; int fails = 0; unsigned long lastOk = 0;
+  getNetHealth(reachable, fails, lastOk);
+  const bool degraded = !linkUp || !reachable;
+  if (degraded && !degradedShown)      postDisplayState(TIER_DEGRADED, 0, "", "", "");
+  else if (!degraded && degradedShown) clearDisplayState(TIER_DEGRADED);
+  degradedShown = degraded;
+
+  taskENTER_CRITICAL(&netHealthMux);
+  const bool authRejected = serverAuthRejected;
+  taskEXIT_CRITICAL(&netHealthMux);
+  setBlockedReason(sensorMissing              ? BLOCKED_NO_SENSOR
+                   : authRejected             ? BLOCKED_AUTH
+                   : CLASS_NAME.length() == 0 ? BLOCKED_NO_CLASS
+                   :                            BLOCKED_NONE);
 }
 
 /* =================== NetworkTask (Core 0) =================== */
@@ -1991,6 +2140,7 @@ void NetworkTask(void *pvParameters) {
   esp_task_wdt_delete(NULL); // this task does long HTTP calls; remove from watchdog
   static bool rtcSynced = false;
 
+  updateStatusScreens();
   // On boot, flush any SPIFFS-queued records immediately without waiting for the interval.
   if (WiFi.status() == WL_CONNECTED) {
     Serial.println("NetworkTask: boot flush — sending any queued records.");
@@ -1999,6 +2149,7 @@ void NetworkTask(void *pvParameters) {
   }
 
   for (;;) {
+    updateStatusScreens();
     // pdTRUE = a scan was just queued; pdFALSE = the 15 s tick. Either way, flush.
     xSemaphoreTake(memQueueSem, flushIntervalTicks);
     // Swallow signals that stacked up while the last flush was running --
@@ -2432,11 +2583,26 @@ void setup() {
   displayMutex = xSemaphoreCreateMutex();
   if (!memQueueSem || !spiffsMutex || !enrollMutex || !enrollSem || !displayMutex) {
     Serial.println("Failed to create RTOS primitives");
+    // Draw directly, bypassing the mailbox: displayMutex may be the very thing
+    // that failed, and no task exists yet to draw a post. Single-threaded
+    // here, so a direct draw is safe.
+    if (displayAvailable) {
+      display.clearDisplay();
+      display.setTextColor(OLED_WHITE);
+      display.setTextSize(2);
+      display.setCursor(0, 0);
+      display.print("INIT FAIL");
+      display.setTextSize(1);
+      display.setCursor(0, 24);
+      display.print("RTOS error");
+      display.display();
+    }
     while (1) delay(1000);
   }
 
   if (!initFS()) Serial.println("SPIFFS failed");
   recoverInflightQueue();  // merge a flush interrupted by a power cut back into the queue
+  seedQueueDepthFromDisk();
 
   if (!loadDeviceConfig()) {
     Serial.println("No device config found — identity will be set via captive portal.");
@@ -2498,6 +2664,10 @@ void setup() {
   BaseType_t ok3 = xTaskCreatePinnedToCore(EnrollmentTask, "EnrollmentTask", 12288, NULL, 1, &hEnrollment, 0);
   if (ok1 != pdPASS || ok2 != pdPASS || ok3 != pdPASS) {
     Serial.println("Failed to create tasks");
+    // Mailbox, not a direct draw: FingerprintTask may already be running
+    // (if only a later task failed) and owns the panel. If it isn't, this
+    // just isn't drawn -- Serial still says why.
+    postDisplayState(TIER_TAKEOVER, 0, "INIT FAIL", "Task error", "");
     while (1) delay(1000);
   }
 
