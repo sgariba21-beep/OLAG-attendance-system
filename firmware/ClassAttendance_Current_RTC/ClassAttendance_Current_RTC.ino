@@ -27,7 +27,7 @@ String CLASS_ID   = "";
 String CLASS_NAME = "";
 
 /* ========= OTA CONFIG ========= */
-#define FIRMWARE_VERSION     "1.3.0"           // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7)
+#define FIRMWARE_VERSION     "1.4.0"           // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout)
 #define OTA_REPO_API         "https://api.github.com/repos/sgariba21-beep/OLAG-attendance-system/releases/latest"
 /* ============================== */
 
@@ -61,6 +61,8 @@ String CLASS_NAME = "";
 #define AP_SSID         "Attendance-Setup"
 #define AP_PASS         "setup1234"
 #define DNS_PORT        53
+#define PORTAL_IDLE_TIMEOUT_MS  (5UL * 60UL * 1000UL)  // master-opened portal closes after 5 min with no client
+#define MASTER_CONFIRM_MS       8000UL                 // second master scan must land within this window
 #define QUEUE_MAX_AGE_MS    (7UL * 24 * 3600 * 1000)  // discard queued scans older than 7 days
 #define QUEUE_MAX_SPIFFS_ENTRIES       1000                    // SPIFFS queue: hard cap on entry count
 #define QUEUE_MAX_SPIFFS_BYTES         (256UL * 1024UL)       // SPIFFS queue: hard cap on total bytes (256 KB)
@@ -140,6 +142,13 @@ volatile bool otaInProgress = false;
 
 static unsigned long lastScanMillis[MAX_FID + 1];
 static bool fidEverScanned[MAX_FID + 1];
+
+/* Master-finger confirmation (FingerprintTask only, no locking needed): the
+   first master press arms it; the SAME finger again within MASTER_CONFIRM_MS
+   opens the setup portal; any other finger cancels and is processed normally. */
+bool          masterConfirmArmed      = false;
+int           masterConfirmFid        = -1;
+unsigned long masterConfirmDeadlineMs = 0;
 
 /* Forward declarations */
 void showReadyState();
@@ -388,13 +397,39 @@ void startCaptivePortal() {
   portalServer.begin();
   Serial.println("Portal running. Connect to: " AP_SSID);
 
+  // Idle timeout: a device that already has WiFi credentials (i.e. the portal
+  // was opened with the master finger, not first-boot setup) restarts back
+  // into normal operation after PORTAL_IDLE_TIMEOUT_MS with no phone/laptop
+  // connected to the AP. Otherwise one stray master touch would keep the
+  // classroom device offline until someone saved WiFi or pulled the plug.
+  // A connected client counts as activity, so nobody is cut off mid-setup.
+  const bool canTimeOut = wifiSSID.length() > 0;
+  unsigned long lastActivityMs = millis();
+  unsigned long lastBlinkMs = 0;
+  bool ledOn = false;
+
   while (true) {
     dnsServer.processNextRequest();
     portalServer.handleClient();
-    finger.LEDcontrol(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_PURPLE);
-    delay(500);
-    finger.LEDcontrol(FINGERPRINT_LED_OFF, 0, 0);
-    delay(500);
+
+    unsigned long now = millis();
+    if (WiFi.softAPgetStationNum() > 0) lastActivityMs = now;
+    if (canTimeOut && now - lastActivityMs > PORTAL_IDLE_TIMEOUT_MS) {
+      Serial.println("Portal idle timeout -- restarting into normal operation.");
+      finger.LEDcontrol(FINGERPRINT_LED_OFF, 0, 0);
+      delay(200);
+      ESP.restart();
+    }
+
+    // Purple blink, 1 Hz -- timed off millis() so the web server is serviced
+    // every few ms instead of once a second.
+    if (now - lastBlinkMs >= 500) {
+      lastBlinkMs = now;
+      ledOn = !ledOn;
+      if (ledOn) finger.LEDcontrol(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_PURPLE);
+      else       finger.LEDcontrol(FINGERPRINT_LED_OFF, 0, 0);
+    }
+    delay(5);
   }
 }
 /* ================== End Captive Portal ================== */
@@ -806,6 +841,15 @@ void enrollment_doDeleteByUnique(const EnrollJob &job) {
 }
 
 /* =============== Finger search wrapper =============== */
+/* Block until no finger is on the sensor (or maxMs passes). */
+void waitForFingerLift(unsigned long maxMs) {
+  unsigned long start = millis();
+  while (millis() - start < maxMs) {
+    if (finger.getImage() == FINGERPRINT_NOFINGER) return;
+    vTaskDelay(50 / portTICK_PERIOD_MS);
+  }
+}
+
 /*
    fingerSearch() wrapper: getImage -> image2Tz -> fingerFastSearch
    RETURNS:
@@ -1379,8 +1423,17 @@ void FingerprintTask(void *pvParameters) {
       continue;
     }
 
-    // show ready (blue or purple depending on WiFi state)
-    showReadyState();
+    // An armed master confirmation expires at its deadline even if no other
+    // finger ever arrives -- checked every loop, not only on the next scan.
+    if (masterConfirmArmed && (long)(millis() - masterConfirmDeadlineMs) > 0) {
+      masterConfirmArmed = false;
+      Serial.println("Master confirm timed out (no second scan within 8s).");
+    }
+
+    // show ready (blue or purple depending on WiFi state); steady yellow
+    // while a master confirmation is armed
+    if (masterConfirmArmed) setSensorLED(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_YELLOW);
+    else showReadyState();
 
     // If an enrollment job is pending from server, process it
     if (xSemaphoreTake(enrollSem, 0) == pdTRUE) {
@@ -1421,6 +1474,46 @@ void FingerprintTask(void *pvParameters) {
       // matched -> immediate green feedback, then back to ready color
       Serial.print("Fingerprint matched ID: "); Serial.println(fid);
 
+      String mapped = fidMap[fid];
+      String role = fidMapRole[fid];
+      role.toLowerCase();  // normalize for safety
+
+      // Master-finger confirmation. Evaluated BEFORE the cooldown gate: the
+      // first press stamps nothing, but if it did, the 60 s attendance
+      // cooldown would swallow the confirming second press. Master presses
+      // never touch the cooldown bookkeeping -- they aren't attendance.
+      if (masterConfirmArmed) {
+        masterConfirmArmed = false;
+        if (fid == masterConfirmFid) {
+          Serial.println("Master confirmed: launching WiFi captive portal.");
+          for (int i = 0; i < 5; i++) {
+            setSensorLED(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_YELLOW);
+            vTaskDelay(120 / portTICK_PERIOD_MS);
+            setSensorLED(FINGERPRINT_LED_OFF, 0, 0);
+            vTaskDelay(120 / portTICK_PERIOD_MS);
+          }
+          startCaptivePortal(); // blocks until credentials saved or idle timeout, then restarts
+          continue;
+        }
+        // A different finger cancels; it is then processed normally below.
+        Serial.println("Master confirm cancelled: different finger scanned.");
+      }
+
+      if (role == "master") {
+        // First press: arm instead of acting. Steady yellow (see the top of
+        // this loop) until the second press or the window runs out.
+        masterConfirmArmed = true;
+        masterConfirmFid = fid;
+        masterConfirmDeadlineMs = millis() + MASTER_CONFIRM_MS;
+        Serial.println("Master scanned: scan the same finger again within 8s to open setup.");
+        setSensorLED(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_YELLOW);
+        // The confirmation must be a second, deliberate press: a finger
+        // simply left resting on the sensor would otherwise match again on
+        // the very next read and "confirm" itself.
+        waitForFingerLift(3000);
+        continue;
+      }
+
       // --- Cooldown check ---
       unsigned long nowMs = millis();
       if (fidEverScanned[fid] && (nowMs - lastScanMillis[fid] < SCAN_COOLDOWN_MS)) {
@@ -1437,56 +1530,37 @@ void FingerprintTask(void *pvParameters) {
       fidEverScanned[fid] = true;
       // --- End cooldown check ---
 
-      String mapped = fidMap[fid];
-      String role = fidMapRole[fid];
-      String uniqueId = mapped;
-
-      // Normalize role to lowercase for safety
-      role.toLowerCase();
-
-      if (role == "master") {
-        Serial.println("Master scanned: launching WiFi captive portal.");
-        for (int i = 0; i < 5; i++) {
-          setSensorLED(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_YELLOW);
-          vTaskDelay(120 / portTICK_PERIOD_MS);
-          setSensorLED(FINGERPRINT_LED_OFF, 0, 0);
-          vTaskDelay(120 / portTICK_PERIOD_MS);
-        }
-        startCaptivePortal(); // blocks until credentials saved, then restarts
+      if (mapped.length()) {
+        // Every non-master mapping is a student (the dashboard only enrolls
+        // students and masters; the old "teacher" payload was never accepted
+        // by log-attendance).
+        String studentId = mapped;
+        setSensorLED(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_GREEN);
+        String scanId = makeScanId(studentId);
+        String studentName = fidMapName[fid];
+        String ts = getRTCTimestamp();
+        // serializeJson writes compact JSON (no spaces), which
+        // parsePayloadAgeSec relies on when it scans queued lines for
+        // "timestamp":" -- keep it compact.
+        JsonDocument doc;
+        doc["type"]      = "student";
+        doc["sid"]       = studentId;
+        doc["scan_id"]   = scanId;
+        doc["timestamp"] = ts;
+        String payload;
+        serializeJson(doc, payload);
+        vTaskDelay(feedbackDuration / portTICK_PERIOD_MS);
+        showReadyState();
+        queueAndSignal(payload);
+        appendScanLog(getRTCTimestamp() + " | fid=" + String(fid) + " | SENT_STUDENT | id=" + studentId + " | name=" + studentName);
+        vTaskDelay(200 / portTICK_PERIOD_MS);
       } else {
-        // Decide class using the stored role. If there is a stored mapping:
-        if (mapped.length()) {
-          // Every non-master mapping is a student (the dashboard only enrolls
-          // students and masters; the old "teacher" payload was never accepted
-          // by log-attendance).
-          String studentId = mapped;
-          setSensorLED(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_GREEN);
-          String scanId = makeScanId(studentId);
-          String studentName = fidMapName[fid];
-          String ts = getRTCTimestamp();
-          // serializeJson writes compact JSON (no spaces), which
-          // parsePayloadAgeSec relies on when it scans queued lines for
-          // "timestamp":" -- keep it compact.
-          JsonDocument doc;
-          doc["type"]      = "student";
-          doc["sid"]       = studentId;
-          doc["scan_id"]   = scanId;
-          doc["timestamp"] = ts;
-          String payload;
-          serializeJson(doc, payload);
-          vTaskDelay(feedbackDuration / portTICK_PERIOD_MS);
-          showReadyState();
-          queueAndSignal(payload);
-          appendScanLog(getRTCTimestamp() + " | fid=" + String(fid) + " | SENT_STUDENT | id=" + studentId + " | name=" + studentName);
-          vTaskDelay(200 / portTICK_PERIOD_MS);
-        } else {
-          Serial.printf("Matched fingerID %d but no mapping configured. Ignoring.\n", fid);
-          setSensorLED(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_RED);
-          vTaskDelay(feedbackDuration / portTICK_PERIOD_MS);
-          showReadyState();
-          appendScanLog(getRTCTimestamp() + " | fid=" + String(fid) + " | NO_MAPPING");
-          vTaskDelay(100 / portTICK_PERIOD_MS);
-        }
+        Serial.printf("Matched fingerID %d but no mapping configured. Ignoring.\n", fid);
+        setSensorLED(FINGERPRINT_LED_ON, 0, FINGERPRINT_LED_RED);
+        vTaskDelay(feedbackDuration / portTICK_PERIOD_MS);
+        showReadyState();
+        appendScanLog(getRTCTimestamp() + " | fid=" + String(fid) + " | NO_MAPPING");
+        vTaskDelay(100 / portTICK_PERIOD_MS);
       }
     } else if (fid == -1) {
       // no finger present -> short delay to be responsive
