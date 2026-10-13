@@ -108,13 +108,21 @@ Deno.serve(async (req: Request) => {
 
     const student = job.student as unknown as { id: string; sid: string; fullname: string } | null;
     const isMaster = job.command === "register-master";
+    // A student-finger delete carries that finger's recorded slot. It goes
+    // out as delete_fid, NOT fid: firmware <= 1.5.0 deletes a delete job's
+    // fid without checking, and a stale slot (after a clear-all or an
+    // overwrite) may hold ANOTHER student's finger by now. Firmware >= 1.6.0
+    // reads delete_fid and checks it against its own fid map first; older
+    // firmware keeps deleting by sid, as before.
+    const isStudentDelete = job.command === "delete";
 
     return json(
       {
         job: {
           id: job.id,
           command: job.command,
-          fid: job.fid ?? 0,
+          fid: isStudentDelete ? 0 : (job.fid ?? 0),
+          delete_fid: isStudentDelete ? (job.fid ?? 0) : 0,
           finger_slot: job.finger_slot ?? "",
           student_id: student?.id ?? "",
           sid: student?.sid ?? "",

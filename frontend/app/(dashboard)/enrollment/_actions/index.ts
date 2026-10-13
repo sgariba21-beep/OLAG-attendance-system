@@ -47,6 +47,18 @@ export async function createEnrollmentJob(data: JobFormData) {
   } else if (data.command === 'delete') {
     row.student_id = data.student_id
     row.finger_slot = data.finger_slot
+    // Record which sensor slot this finger is in. Both of a student's fingers
+    // share one ID on the device, so without the slot the device can't tell
+    // Finger 1 from Finger 2 (it used to delete whichever it found first).
+    // get-enrollment-job sends it as delete_fid; the device only deletes it
+    // if its own map says that slot belongs to this student.
+    const { data: student } = await supabase
+      .from('students')
+      .select('fin1, fin2')
+      .eq('id', data.student_id)
+      .maybeSingle()
+    const slot = student ? (data.finger_slot === 'fin1' ? student.fin1 : student.fin2) : 0
+    if (slot > 0) row.fid = slot
   } else if (data.command === 'register-master') {
     row.fid = data.fid
     // Store the master name in note so the firmware can write it into the local fid_map

@@ -27,7 +27,7 @@ String CLASS_ID   = "";
 String CLASS_NAME = "";
 
 /* ========= OTA CONFIG ========= */
-#define FIRMWARE_VERSION     "1.5.0"           // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash)
+#define FIRMWARE_VERSION     "1.6.0"           // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash. 1.6.0: deleting one finger deletes THAT finger's slot)
 #define OTA_REPO_API         "https://api.github.com/repos/sgariba21-beep/OLAG-attendance-system/releases/latest"
 /* ============================== */
 
@@ -138,6 +138,7 @@ struct EnrollJob {
   String fingerSlot;   // 'fin1' or 'fin2'
   String command;      // 'register', 'delete', 'clearall'
   int    requestedFid; // fid from the job (sensor slot to use)
+  int    deleteFid;    // student-finger delete: the finger's recorded slot (0 = unknown)
 };
 volatile bool enrollmentJobPending = false;
 EnrollJob currentEnrollJob;
@@ -170,6 +171,7 @@ int enrollID_toFid(int requestedFid);
 void enrollment_doRegister(const EnrollJob &job, const String &role = "student");
 void enrollment_doDeleteByFid(const EnrollJob &job, int fid);
 void enrollment_doDeleteByUnique(const EnrollJob &job);
+void enrollment_doDeleteStudentFinger(const EnrollJob &job);
 void reportEnrollUpdate(const String &jobId, const String &status, int fingerId, const String &note, const String &fingerSlot, const String &studentId);
 bool initRTC();
 void syncRTCFromNTP();
@@ -928,6 +930,39 @@ void enrollment_doDeleteByUnique(const EnrollJob &job) {
   enrollment_doDeleteByFid(job, fid);
 }
 
+/* Delete ONE finger of a student. Both of a student's fingers map to the same
+   sid in the fid map, so the sid alone can't say which finger: the old by-sid
+   lookup took whichever slot came first -- often Finger 1 when Finger 2 was
+   asked for -- while the dashboard cleared Finger 2. The server now sends the
+   finger's recorded slot as delete_fid:
+     slot holds this student -> delete exactly that slot;
+     it doesn't              -> the finger isn't where the dashboard thinks:
+                                delete NOTHING and report "not-found" (the
+                                server then frees the dashboard slot). Never a
+                                slot that may now be another student's (a stale
+                                record after a clear-all or an overwrite), and
+                                never this student's other finger;
+     no slot sent            -> (older job) by sid, but only if the student has
+                                exactly one finger here -- otherwise
+                                "ambiguous", not a guess. */
+void enrollment_doDeleteStudentFinger(const EnrollJob &job) {
+  const int fid = job.deleteFid;
+  if (fid >= 1 && fid <= MAX_FID && job.uniqueId.length() && fidMap[fid] == job.uniqueId) {
+    enrollment_doDeleteByFid(job, fid);
+    return;
+  }
+  int found = -1, count = 0;
+  if (fid <= 0 && job.uniqueId.length()) {
+    for (int f = 1; f <= MAX_FID; ++f) {
+      if (fidMap[f] == job.uniqueId) { if (found < 0) found = f; count++; }
+    }
+    if (count == 1) { enrollment_doDeleteByFid(job, found); return; }
+  }
+  Serial.printf("Delete %s %s: slot %d not theirs / %d candidate(s) -- nothing deleted\n",
+                job.uniqueId.c_str(), job.fingerSlot.c_str(), fid, count);
+  reportEnrollUpdate(job.id, "failed", -1, count > 1 ? "ambiguous" : "not-found", job.fingerSlot, job.studentId);
+}
+
 /* =============== Finger search wrapper =============== */
 /* Block until no finger is on the sensor (or maxMs passes). */
 void waitForFingerLift(unsigned long maxMs) {
@@ -1477,6 +1512,7 @@ void EnrollmentTask(void *pvParameters) {
         job.uniqueId     = jobObj["sid"]         | "";
         job.name         = jobObj["fullname"]    | "";
         job.requestedFid = jobObj["fid"]         | 0;
+        job.deleteFid    = jobObj["delete_fid"]  | 0;
 
         if (job.id.length() > 0 && job.command.length() > 0) {
           xSemaphoreTake(enrollMutex, portMAX_DELAY);
@@ -1538,7 +1574,9 @@ void FingerprintTask(void *pvParameters) {
           enrollment_doRegister(job, "student");
         } else if (job.command == "register-master") {
           enrollment_doRegister(job, "master");
-        } else if (job.command == "delete" || job.command == "delete-master") {
+        } else if (job.command == "delete") {
+          enrollment_doDeleteStudentFinger(job);
+        } else if (job.command == "delete-master") {
           if (job.requestedFid > 0) enrollment_doDeleteByFid(job, job.requestedFid);
           else if (job.uniqueId.length()) enrollment_doDeleteByUnique(job);
           else reportEnrollUpdate(job.id, "failed", -1, "no-id-specified", job.fingerSlot, job.studentId);

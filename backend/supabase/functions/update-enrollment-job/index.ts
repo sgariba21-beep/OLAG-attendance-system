@@ -37,7 +37,7 @@ Deno.serve(async (req: Request) => {
     // Fetch the job to know its command before updating
     const { data: job } = await supabase
       .from("enrollment_jobs")
-      .select("command")
+      .select("command, device_id")
       .eq("id", id)
       .maybeSingle();
 
@@ -80,6 +80,27 @@ Deno.serve(async (req: Request) => {
         if (Object.keys(studentUpdate).length > 0) {
           await supabase.from("students").update(studentUpdate).eq("id", student_id);
         }
+      }
+    }
+
+    // A delete the device couldn't carry out because it holds no finger for
+    // this student where the dashboard thinks ("not-found" -- e.g. after a
+    // clear-all, or a register whose report was lost) still means the finger
+    // isn't enrolled: free the slot so the dashboard agrees with the device
+    // instead of showing a finger nobody can remove. Only while the student is
+    // still on that device -- it's that device's sensor we know about.
+    // ("ambiguous" frees nothing: the finger may well be there.)
+    if (status === "failed" && note === "not-found" && student_id && finger_slot &&
+        job?.command === "delete" && job.device_id) {
+      const studentUpdate: Record<string, number> = {};
+      if (finger_slot === "fin1") studentUpdate.fin1 = 0;
+      else if (finger_slot === "fin2") studentUpdate.fin2 = 0;
+      if (Object.keys(studentUpdate).length > 0) {
+        await supabase
+          .from("students")
+          .update(studentUpdate)
+          .eq("id", student_id)
+          .eq("device_id", job.device_id);
       }
     }
 
