@@ -277,9 +277,13 @@ Copy `firmware/ClassAttendance_Current_RTC/secrets.example.h` to `secrets.h` and
 
 ## Rolling out the enrollment fixes + firmware 1.13 (order matters)
 
-1. Apply migrations `20261013120000_enrollment_jobs_reliability`, `20261013120100_clearall_resets_student_slots`, `20261013120200_enrollment_jobs_allow_overwrite` (in that order).
-2. Deploy edge functions `get-enrollment-job`, `update-enrollment-job`, `log-attendance` (all with `verify_jwt = false`, as in `config.toml`).
-3. Deploy the dashboard. It must come **after** step 2: the new dashboard records a finger's slot on delete jobs, and only the new `get-enrollment-job` sends that to devices safely (as `delete_fid`).
-4. Flash or OTA-release the firmware (tag `OLAG-v1.13.1`). Devices on older firmware keep working against the new backend in the meantime.
+| Step | Status |
+|---|---|
+| 1. Apply migrations `20261013120000_enrollment_jobs_reliability`, `20261013120100_clearall_resets_student_slots`, `20261013120200_enrollment_jobs_allow_overwrite` (in that order) | ✅ Applied 2026-10-15 (cloud versions `20261015100600`, `…100614`, `…100623`); verified with a rolled-back smoke test |
+| 2. Deploy edge functions `get-enrollment-job`, `update-enrollment-job`, `log-attendance` (all `verify_jwt = false`, as in `config.toml`) | ✅ Deployed 2026-10-15 (each now v2) |
+| 3. Deploy the dashboard — must come **after** step 2: the new dashboard records a finger's slot on delete jobs, and only the new `get-enrollment-job` sends that to devices safely (as `delete_fid`) | ⏳ Pending — merge `oled-and-reliability` and let Vercel deploy |
+| 4. Flash or OTA-release the firmware (tag `OLAG-v1.13.1`) | ⏳ Pending — bench-test first |
+
+Devices on older firmware keep working against the new backend in the meantime: they ignore the new response fields, retry the new 503 for "no active term", and their late offline scans now replace the 15:00 absent mark.
 
 Bench checklist: [`docs/firmware-1.13-bench-checklist.md`](docs/firmware-1.13-bench-checklist.md).
