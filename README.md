@@ -7,32 +7,26 @@ Biometric classroom attendance tracking system. ESP32 devices with R503 fingerpr
 ## Architecture
 
 ```
-┌─────────────────────────────┐
-│       ESP32 Devices         │
-│  R503 fingerprint sensor    │
-│  One device per classroom   │
-└────────────┬────────────────┘
-             │ HTTPS (x-device-secret)
-             │ Cloudflare Tunnel
-             ▼
-┌─────────────────────────────┐
-│     Next.js Dashboard       │
-│     (Node.js server)        │
-│  /api/* — device endpoints  │
-└────────────┬────────────────┘
-             │ localhost
-             ▼
-┌─────────────────────────────┐
-│   Supabase (local instance) │
-│   PostgreSQL + Auth         │
-│   pg_cron (mark-absent)     │
-│   127.0.0.1:54321           │
-└─────────────────────────────┘
+┌─────────────────────────────┐            ┌─────────────────────────────┐
+│       ESP32 Devices         │            │     Next.js Dashboard       │
+│  R503 sensor (+ OLED)       │            │  Vercel                     │
+│  One device per classroom   │            │  olag-attendance.vercel.app │
+└────────────┬────────────────┘            └────────────┬────────────────┘
+             │ HTTPS, TLS-pinned (certs.h)              │ server-side only
+             │ x-device-secret                          │ (service role / auth cookies)
+             ▼                                          ▼
+┌───────────────────────────────────────────────────────────────────────┐
+│  Supabase cloud project  tvlbcknirasvtwkikkpf                         │
+│  Edge Functions: log-attendance, get-enrollment-job,                  │
+│                  update-enrollment-job, mark-absent                   │
+│  PostgreSQL + Auth + Realtime + Vault                                 │
+│  pg_cron 15:00 UTC ──pg_net──▶ mark-absent (x-cron-secret)            │
+└───────────────────────────────────────────────────────────────────────┘
 ```
 
-**Why Cloudflare Tunnel?** The school WiFi enforces client isolation — devices on the network cannot reach each other directly. The ESP32s connect outbound through a Cloudflare Tunnel to the Next.js server, which is the only machine that can reach the local Supabase instance.
+Devices talk straight to the Supabase edge functions over HTTPS; there is no server of ours in between (the Cloudflare Tunnel and local Supabase instance from the first deployment are retired). Each device holds the shared device secret in its gitignored `secrets.h` and validates the server certificate against `certs.h`.
 
-**Why server-side only auth?** Supabase runs on `127.0.0.1` and is not reachable from a browser on another device. All Supabase calls go through Next.js server components and API routes.
+**Why server-side only auth?** The dashboard never talks to Supabase from the browser: every query runs in Next.js server components, server actions and API routes (the live-update streams are server-side SSE routes too), so no Supabase key or session token is exposed to the client.
 
 ---
 
@@ -40,12 +34,12 @@ Biometric classroom attendance tracking system. ESP32 devices with R503 fingerpr
 
 | Layer | Technology |
 |---|---|
-| Firmware | Arduino (ESP32), FreeRTOS, R503 fingerprint library |
-| Database | Supabase (local), PostgreSQL, pg_cron |
-| Backend | Next.js App Router API routes |
-| Frontend | Next.js App Router, shadcn/ui, TailwindCSS |
-| Auth | Supabase Auth (server-side only) |
-| Tunnel | Cloudflare Tunnel |
+| Firmware | Arduino (ESP32), FreeRTOS, R503 fingerprint library, ArduinoJson, SH1106 OLED (Adafruit SH110X + GFX) |
+| Database | Supabase cloud (PostgreSQL 17), pg_cron + pg_net, Vault |
+| Device API | Supabase Edge Functions (Deno) |
+| Frontend | Next.js App Router on Vercel, shadcn/ui, TailwindCSS |
+| Auth | Supabase Auth (server-side only, sign-up disabled) |
+| Firmware updates | OTA from this repo's GitHub releases (tags `OLAG-v<version>`) |
 
 > **Note on Next.js version:** This project uses a version with breaking API changes from standard Next.js. The `middleware.ts` convention is not used — middleware logic lives in `frontend/proxy.ts` and its matcher explicitly excludes `/api` routes so device handlers are not redirected. Read `frontend/AGENTS.md` before writing any Next.js code.
 
@@ -109,11 +103,17 @@ students        (id, sid, fullname, form, class, fin1, fin2, status, device_id, 
 -- One ESP32 per classroom
 devices         (id, form, class)
 
--- Attendance records (present/absent), written by ESP32 or pg_cron
+-- Attendance records (present/absent), written by log-attendance or mark-absent.
+-- One row per student per day: unique (sid, date); scan_id unique. A late
+-- offline scan replaces mark-absent's "absent" placeholder for that day.
 attendance      (id, sid→students, academic_id→academic, device_id→devices, date, time, status, scan_id)
 
--- Remote fingerprint enrollment queue
-enrollment_jobs (id, device_id→devices, student_id→students, finger_slot, command, status, fid, note, created_at)
+-- Remote fingerprint enrollment queue. dispatched_at/attempts drive re-delivery
+-- of jobs stuck in_progress; last_error is the failure reason; allow_overwrite is
+-- the operator's approval to replace a template already in the sensor slot.
+-- completed/failed are terminal (enrollment_jobs_status_guard trigger).
+enrollment_jobs (id, device_id→devices, student_id→students, finger_slot, command, status, fid, note,
+                 dispatched_at, attempts, last_error, allow_overwrite, created_at)
 
 -- School holidays (excluded from mark-absent cron)
 holidays        (id, date, label)
@@ -124,7 +124,7 @@ profiles        (id→auth.users, role, assigned_class)
 
 ### Migrations
 
-All migrations are in `backend/supabase/migrations/`. Apply with `supabase migration up` or `supabase db reset`.
+All migrations are in `backend/supabase/migrations/`. Locally: `supabase migration up` or `supabase db reset`. On the cloud project, new migrations are applied one by one, in filename order (SQL editor, the Supabase MCP, or `supabase db push`); each file runs in its own transaction.
 
 ---
 
@@ -170,7 +170,7 @@ Additional accounts are created through the `/users` page in the dashboard.
 | `/students` | All (teacher: read-only) | Student roster. Teachers see only their class with no edit controls. |
 | `/devices` | super_admin | ESP32 device registry — form and class per device. |
 | `/academic` | super_admin, admin | Academic terms (with dates) and school holidays. |
-| `/enrollment` | super_admin | Fingerprint enrollment job queue — register, delete, clearall commands sent to devices. |
+| `/enrollment` | super_admin | Fingerprint enrollment job queue — register, delete, clearall commands sent to devices. Failed jobs show the reason in plain words; jobs the device never confirmed are re-sent (shown as "Retry N"). Enrolling into a slot that's already in use asks before overwriting. |
 | `/promotion` | super_admin, admin | Bulk year-end promotion — moves students to the next form, resets finger slots, deactivates final-year students. |
 | `/users` | super_admin | Dashboard account management — create/edit/delete accounts, assign roles. At least one super_admin must always exist. |
 | `/unauthorized` | — | Shown when a user navigates to a page their role can't access. |
@@ -179,7 +179,11 @@ Additional accounts are created through the `/users` page in the dashboard.
 
 ## Device Authentication
 
-ESP32 devices authenticate using an `x-device-secret` header on all API calls. The pg_cron mark-absent job uses a Bearer token. Both secrets are environment variables on the Next.js server.
+ESP32 devices send an `x-device-secret` header on every call to `log-attendance`, `get-enrollment-job` and `update-enrollment-job`; the functions compare it with the `DEVICE_SHARED_SECRET` edge-function secret. The firmware's copy lives in the gitignored `firmware/ClassAttendance_Current_RTC/secrets.h`. A device whose secret doesn't match gets 401s, keeps its scans queued, and shows `AUTH FAIL` (firmware ≥ 1.13) until it's reflashed.
+
+The 15:00 UTC pg_cron job calls `mark-absent` through pg_net with an `x-cron-secret` header (not `Authorization`, which the gateway strips), checked against the `CRON_SECRET` edge-function secret. The cron job reads the secret and the project URL from Vault (`cron_secret`, `supabase_project_url`), so neither is in migration history.
+
+All four functions are deployed with `verify_jwt = false` (devices and pg_net send no JWT). Deploying with the default `verify_jwt = true` makes every device call fail with 401.
 
 ---
 
@@ -195,13 +199,20 @@ ESP32 devices authenticate using an `x-device-secret` header on all API calls. T
 ## Key Files
 
 ```
-esp32-attendance-device/
+OLAG-attendance-system/
 ├── README.md                                    ← you are here
-├── firmware/
-│   └── ClassAttendance_Current_RTC.ino          ← ESP32 firmware
+├── firmware/ClassAttendance_Current_RTC/
+│   ├── ClassAttendance_Current_RTC.ino          ← ESP32 firmware
+│   ├── certs.h                                  ← pinned TLS root/intermediate CAs
+│   └── secrets.example.h                        ← copy to secrets.h (gitignored)
 ├── backend/
 │   └── supabase/
+│       ├── config.toml                          ← function settings (verify_jwt = false), auth config
+│       ├── functions/                           ← log-attendance, get-enrollment-job,
+│       │                                          update-enrollment-job, mark-absent
 │       └── migrations/                          ← all DB migrations (apply in order)
+├── docs/                                        ← test checklists
+├── hardware/                                    ← PCB (KiCad) and enclosure (FreeCAD/3MF)
 └── frontend/
     ├── proxy.ts                                 ← Next.js middleware (NOT middleware.ts)
     ├── AGENTS.md                                ← read before writing any Next.js code
@@ -234,9 +245,12 @@ esp32-attendance-device/
 
 ## Getting Started
 
-### 1. Start Supabase
+Production runs on the Supabase cloud project `tvlbcknirasvtwkikkpf` and the Vercel deployment at `https://olag-attendance.vercel.app`. For local development:
+
+### 1. Start Supabase (local)
 
 ```bash
+cd backend
 supabase start
 supabase migration up
 ```
@@ -244,6 +258,8 @@ supabase migration up
 Insert a super_admin profile row (see [Creating the first super_admin](#creating-the-first-super_admin)).
 
 ### 2. Run the dashboard
+
+Copy `frontend/.env.example` to `frontend/.env.local` and fill in the project URL, anon key and service-role key (local or cloud), then:
 
 ```bash
 cd frontend
