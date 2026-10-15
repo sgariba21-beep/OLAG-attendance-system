@@ -281,8 +281,10 @@ Copy `firmware/ClassAttendance_Current_RTC/secrets.example.h` to `secrets.h` and
 |---|---|
 | 1. Apply migrations `20261013120000_enrollment_jobs_reliability`, `20261013120100_clearall_resets_student_slots`, `20261013120200_enrollment_jobs_allow_overwrite` (in that order) | ✅ Applied 2026-10-15 (cloud versions `20261015100600`, `…100614`, `…100623`); verified with a rolled-back smoke test |
 | 2. Deploy edge functions `get-enrollment-job`, `update-enrollment-job`, `log-attendance` (all `verify_jwt = false`, as in `config.toml`) | ✅ Deployed 2026-10-15 (each now v2) |
-| 3. Deploy the dashboard — must come **after** step 2: the new dashboard records a finger's slot on delete jobs, and only the new `get-enrollment-job` sends that to devices safely (as `delete_fid`) | ⏳ Pending — merge `oled-and-reliability` and let Vercel deploy |
+| 3. Deploy the dashboard — must come **after** step 2: the new dashboard records a finger's slot on delete jobs, and only the new `get-enrollment-job` sends that to devices safely (as `delete_fid`) | ✅ Deployed 2026-10-15: `OLAG-hardening` fast-forwarded to `oled-and-reliability` (`9e8615b`), production deployment built from it |
 | 4. Flash or OTA-release the firmware (tag `OLAG-v1.13.1`) | ⏳ Pending — bench-test first |
+
+**How the dashboard deploys:** the Vercel project `olag-attendance` is connected to this repo, but pushing to `OLAG-hardening` only builds a **preview**. Production (`olag-attendance.vercel.app`) is a manual step: in Vercel, redeploy the branch's latest deployment to Production (or create a production deployment from that commit), so it builds with the production environment variables.
 
 Devices on older firmware keep working against the new backend in the meantime: they ignore the new response fields, retry the new 503 for "no active term", and their late offline scans now replace the 15:00 absent mark.
 
