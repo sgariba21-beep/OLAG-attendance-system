@@ -28,9 +28,9 @@ until re-tested.
 | # | Step | Expected Result | Pass / Fail |
 |---|---|---|---|
 | 2.1 | Device boots with the correct `certs.h` in place and connects to `tvlbcknirasvtwkikkpf.supabase.co` | Serial log shows a clean HTTPS response from `log-attendance`/`get-enrollment-job` (no TLS handshake errors) | ☐ Pass ☐ Fail |
-| 2.2 | **Negative test:** temporarily flash a build with a corrupted/wrong `ROOT_CA_BUNDLE` in `certs.h` (e.g. truncate one cert) | `client.setCACert(...)` connection fails at the TLS handshake stage — device logs a connection error and the request is queued instead of silently succeeding | ☐ Pass ☐ Fail |
+| 2.2 | **Negative test:** temporarily flash a build whose `ROOT_CA_BUNDLE` in `certs.h` holds only ISRG Root X1 (Supabase currently chains to Google, so nothing in that bundle matches) | `client.setCACert(...)` connection fails at the TLS handshake stage — device logs a connection error and the request is queued instead of silently succeeding | ☐ Pass ☐ Fail |
 | 2.3 | Re-flash with the correct `certs.h` afterward | Device reconnects and flushes anything queued during the negative test | ☐ Pass ☐ Fail |
-| 2.4 | Confirm OTA download URLs (`api.github.com`, `objects.githubusercontent.com`) also validate against the bundle | OTA check (Section 9) succeeds without TLS errors | ☐ Pass ☐ Fail |
+| 2.4 | Confirm the OTA check and download (firmware ≥ 1.13.2: `firmware-latest` and Supabase Storage, same host) also validate against the bundle | OTA check (Section 9) succeeds without TLS errors | ☐ Pass ☐ Fail |
 
 ---
 
@@ -131,11 +131,11 @@ until re-tested.
 
 | # | Step | Expected Result | Pass / Fail |
 |---|---|---|---|
-| 9.1 | Cut a new GitHub release on `sgariba21-beep/OLAG-attendance-system` tagged `OLAG-v<version>` with a `.bin` asset, version higher than the device's current `FIRMWARE_VERSION` | Device's OTA check (`checkAndApplyOTA`) hits `OTA_REPO_API`, finds the new tag, and downloads the `.bin` | ☐ Pass ☐ Fail |
-| 9.2 | Confirm the OTA download uses `certs.h`'s CA bundle | No TLS errors connecting to `api.github.com` / `objects.githubusercontent.com` (see Section 2) | ☐ Pass ☐ Fail |
+| 9.1 | Upload a build named `OLAG-v<version>.bin`, version higher than the device's current `FIRMWARE_VERSION`, to the private `firmware` Storage bucket (README → Releasing firmware) | Device's OTA check (`checkAndApplyOTA`) asks `firmware-latest`, gets the new version and a signed URL, and downloads the `.bin` | ☐ Pass ☐ Fail |
+| 9.2 | Confirm the OTA download uses `certs.h`'s CA bundle | No TLS errors connecting to `tvlbcknirasvtwkikkpf.supabase.co` for the check or the download (see Section 2) | ☐ Pass ☐ Fail |
 | 9.3 | Let the OTA flash complete | Device reboots and serial log shows the new `FIRMWARE_VERSION` | ☐ Pass ☐ Fail |
-| 9.4 | Cut a release tagged for a **different** `SYSTEM_TYPE` prefix (not `OLAG-v...`) | Device logs `"Release tag ... is not for this variant"` and skips it | ☐ Pass ☐ Fail |
-| 9.5 | Device already on the latest version, re-check for updates | Logs `"Firmware is up to date"`, no download attempted | ☐ Pass ☐ Fail |
+| 9.4 | Upload a build named for a **different** `SYSTEM_TYPE` (e.g. `CWSA-v9.9.9.bin`) and no newer `OLAG-v...` build | `firmware-latest` ignores it; device logs `No newer firmware available` and downloads nothing | ☐ Pass ☐ Fail |
+| 9.5 | Device already on the latest version, re-check for updates | Logs `"No newer firmware available"`, no download attempted | ☐ Pass ☐ Fail |
 | 9.6 | Confirm device continues normal attendance operation immediately after an OTA update | No manual re-provisioning needed — WiFi creds/class config persisted through the update | ☐ Pass ☐ Fail |
 
 ---

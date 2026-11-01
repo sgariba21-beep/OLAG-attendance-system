@@ -440,3 +440,9 @@ enabled = true
 verify_jwt = false
 import_map = "./functions/update-enrollment-job/deno.json"
 entrypoint = "./functions/update-enrollment-job/index.ts"
+
+[functions.firmware-latest]
+enabled = true
+verify_jwt = false
+import_map = "./functions/firmware-latest/deno.json"
+entrypoint = "./functions/firmware-latest/index.ts"

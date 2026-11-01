@@ -18,8 +18,9 @@ Biometric classroom attendance tracking system. ESP32 devices with R503 fingerpr
 ┌───────────────────────────────────────────────────────────────────────┐
 │  Supabase cloud project  tvlbcknirasvtwkikkpf                         │
 │  Edge Functions: log-attendance, get-enrollment-job,                  │
-│                  update-enrollment-job, mark-absent                   │
-│  PostgreSQL + Auth + Realtime + Vault                                 │
+│                  update-enrollment-job, mark-absent,                  │
+│                  firmware-latest                                      │
+│  PostgreSQL + Auth + Realtime + Vault + Storage (firmware builds)     │
 │  pg_cron 15:00 UTC ──pg_net──▶ mark-absent (x-cron-secret)            │
 └───────────────────────────────────────────────────────────────────────┘
 ```
@@ -39,7 +40,7 @@ Devices talk straight to the Supabase edge functions over HTTPS; there is no ser
 | Device API | Supabase Edge Functions (Deno) |
 | Frontend | Next.js App Router on Vercel, shadcn/ui, TailwindCSS |
 | Auth | Supabase Auth (server-side only, sign-up disabled) |
-| Firmware updates | OTA from this repo's GitHub releases (tags `OLAG-v<version>`) |
+| Firmware updates | OTA from the private Supabase Storage bucket `firmware` via the `firmware-latest` edge function (files `OLAG-v<version>.bin`) — see [Releasing firmware](#releasing-firmware-ota) |
 
 > **Note on Next.js version:** This project uses a version with breaking API changes from standard Next.js. The `middleware.ts` convention is not used — middleware logic lives in `frontend/proxy.ts` and its matcher explicitly excludes `/api` routes so device handlers are not redirected. Read `frontend/AGENTS.md` before writing any Next.js code.
 
@@ -179,11 +180,11 @@ Additional accounts are created through the `/users` page in the dashboard.
 
 ## Device Authentication
 
-ESP32 devices send an `x-device-secret` header on every call to `log-attendance`, `get-enrollment-job` and `update-enrollment-job`; the functions compare it with the `DEVICE_SHARED_SECRET` edge-function secret. The firmware's copy lives in the gitignored `firmware/ClassAttendance_Current_RTC/secrets.h`. A device whose secret doesn't match gets 401s, keeps its scans queued, and shows `AUTH FAIL` (firmware ≥ 1.13) until it's reflashed.
+ESP32 devices send an `x-device-secret` header on every call to `log-attendance`, `get-enrollment-job`, `update-enrollment-job` and `firmware-latest`; the functions compare it with the `DEVICE_SHARED_SECRET` edge-function secret. The firmware's copy lives in the gitignored `firmware/ClassAttendance_Current_RTC/secrets.h`. A device whose secret doesn't match gets 401s, keeps its scans queued, and shows `AUTH FAIL` (firmware ≥ 1.13) until it's reflashed.
 
 The 15:00 UTC pg_cron job calls `mark-absent` through pg_net with an `x-cron-secret` header (not `Authorization`, which the gateway strips), checked against the `CRON_SECRET` edge-function secret. The cron job reads the secret and the project URL from Vault (`cron_secret`, `supabase_project_url`), so neither is in migration history.
 
-All four functions are deployed with `verify_jwt = false` (devices and pg_net send no JWT). Deploying with the default `verify_jwt = true` makes every device call fail with 401.
+All five functions are deployed with `verify_jwt = false` (devices and pg_net send no JWT). Deploying with the default `verify_jwt = true` makes every device call fail with 401.
 
 ---
 
@@ -209,7 +210,8 @@ OLAG-attendance-system/
 │   └── supabase/
 │       ├── config.toml                          ← function settings (verify_jwt = false), auth config
 │       ├── functions/                           ← log-attendance, get-enrollment-job,
-│       │                                          update-enrollment-job, mark-absent
+│       │                                          update-enrollment-job, mark-absent,
+│       │                                          firmware-latest
 │       └── migrations/                          ← all DB migrations (apply in order)
 ├── docs/                                        ← test checklists
 ├── hardware/                                    ← PCB (KiCad) and enclosure (FreeCAD/3MF)
@@ -275,6 +277,39 @@ Copy `firmware/ClassAttendance_Current_RTC/secrets.example.h` to `secrets.h` and
 
 ---
 
+## Releasing firmware (OTA)
+
+Every build has `DEVICE_SECRET` compiled in, so builds are kept in a **private** Supabase Storage bucket, `firmware`, and never published anywhere public (and never committed). Firmware ≥ 1.13.2 checks for an update once per boot, after a random 0–120 s delay:
+
+1. The device POSTs its `SYSTEM_TYPE` and version to `firmware-latest`, with its `x-device-secret`.
+2. The function finds the highest `OLAG-v<major>.<minor>.<patch>.bin` in the bucket and answers with its name and a signed download URL valid for 10 minutes. Files named any other way are ignored.
+3. If that version is strictly newer than its own, the device downloads it from Storage (same host, same certificates), shows `OTA UPDATE` with progress, flashes it and reboots. Scanning keeps working until the reboot.
+
+To release a build:
+
+1. Bump `FIRMWARE_VERSION` in `ClassAttendance_Current_RTC.ino`, with your real `secrets.h` in place. (Devices only take a **strictly higher** version, so every release needs a new number, even for a one-line fix.)
+2. Arduino IDE → **Sketch → Export Compiled Binary**. Take `build/esp32.esp32.esp32/ClassAttendance_Current_RTC.ino.bin` from the sketch folder — not the `.merged.bin` or `.bootloader.bin` next to it. (`build/` is gitignored: it holds the device secret.)
+3. Rename it `OLAG-v<version>.bin` (e.g. `OLAG-v1.13.3.bin`) and upload it to the **top level** of the bucket in the Supabase dashboard → Storage → `firmware` (not inside a folder, or it is ignored).
+4. Check it before any device sees it:
+
+   ```bash
+   bash backend/scripts/check-firmware-latest.sh
+   ```
+
+   It asks `firmware-latest` what a device would be told, downloads that build and checks the things the ESP32 depends on (a known size, not chunked, a genuine app image). It ends with `OK: a device can flash this.` and prints neither your secret nor the download link.
+5. Power-cycle **one** device and watch the Serial Monitor (115200 baud): `OTA: Current=… Latest=…`, then `OTA UPDATE` with a rising percentage on the OLED, then a reboot onto the new version. Once that works, the rest update on their next boot.
+
+Things to know:
+
+- **Devices check once per boot**, not on a timer. A device that stays powered for weeks takes a new build the next time it restarts (a power cut, or unplug/replug it).
+- **Devices never downgrade.** Deleting a bad build doesn't roll anything back; upload a fixed build with a higher version instead. Deleting the newest file only stops devices that haven't updated yet from taking it.
+- **Firmware 1.13.1 and older** still look for updates on GitHub and can't reach them. Each of those devices needs one USB flash to 1.13.2; after that, updates arrive over the air.
+- **Changing `DEVICE_SECRET`** needs a USB flash of every device: a device with the old secret is refused by `firmware-latest` too.
+- **If an update fails** the device keeps running the old firmware and tries again on its next boot: the new image is written to a spare partition, and the device only switches to it after the whole download checks out. Serial prints the reason (`OTA: firmware-latest returned 401`, `Binary download returned …`, `Update.end error: …`).
+- Old builds can stay in the bucket; only the newest one is offered. Builds are small (~1.2 MB) and the bucket accepts files up to 4 MiB.
+
+---
+
 ## Rolling out the enrollment fixes + firmware 1.13 (order matters)
 
 | Step | Status |
@@ -282,9 +317,15 @@ Copy `firmware/ClassAttendance_Current_RTC/secrets.example.h` to `secrets.h` and
 | 1. Apply migrations `20261013120000_enrollment_jobs_reliability`, `20261013120100_clearall_resets_student_slots`, `20261013120200_enrollment_jobs_allow_overwrite` (in that order) | ✅ Applied 2026-10-15 (cloud versions `20261015100600`, `…100614`, `…100623`); verified with a rolled-back smoke test |
 | 2. Deploy edge functions `get-enrollment-job`, `update-enrollment-job`, `log-attendance` (all `verify_jwt = false`, as in `config.toml`) | ✅ Deployed 2026-10-15 (each now v2) |
 | 3. Deploy the dashboard — must come **after** step 2: the new dashboard records a finger's slot on delete jobs, and only the new `get-enrollment-job` sends that to devices safely (as `delete_fid`) | ✅ Deployed 2026-10-15: `OLAG-hardening` fast-forwarded to `oled-and-reliability` (`9e8615b`), production deployment built from it |
-| 4. Flash or OTA-release the firmware (tag `OLAG-v1.13.1`) | ⏳ Pending — bench-test first |
+| 4. Apply migration `20261101120000_firmware_bucket`, then deploy edge function `firmware-latest` (`verify_jwt = false`) | ✅ Applied and deployed 2026-11-01 (cloud migration version `20261101164756`; `firmware-latest` v1). Bucket `firmware` is private, empty, no storage policies; the function answers 405 to GET and 401 to a missing or wrong secret. The authenticated path and the download are still unchecked — they need a build in the bucket, see [Releasing firmware](#releasing-firmware-ota) |
+| 5. Flash firmware 1.13.2 over USB — devices on 1.13.1 or older look for updates on GitHub and can't reach them, so this one goes by cable. Later releases go over the air ([Releasing firmware](#releasing-firmware-ota)) | ⏳ Pending — bench-test first ([checklist](docs/firmware-1.13-bench-checklist.md)); then do a first over-the-air release (a rebuilt `OLAG-v1.13.3.bin`) on that one device |
 
 **How the dashboard deploys:** the Vercel project `olag-attendance` is connected to this repo, but pushing to `OLAG-hardening` only builds a **preview**. Production (`olag-attendance.vercel.app`) is a manual step: in Vercel, redeploy the branch's latest deployment to Production (or create a production deployment from that commit), so it builds with the production environment variables.
+
+**What firmware 1.13.2 changes** (it builds on 1.13.1, so everything in the table above still applies):
+
+- **OTA works.** Updates used to be looked up in this repo's GitHub releases; the repo is private and devices asked GitHub anonymously, so every check got a 404 and no device could ever update itself. Updates now come from the private `firmware` bucket via `firmware-latest`, authenticated with the device secret ([Releasing firmware](#releasing-firmware-ota)). Devices no longer contact GitHub at all.
+- **Fewer ways to lose a whole fleet to a certificate change.** `certs.h` used to trust Supabase only through one Google intermediate certificate (WE1); if Supabase's certificate had come from a different intermediate, every device would have gone offline (queueing scans, unable to sync) until reflashed. It now also holds Google's two root certificates and Let's Encrypt's, and the GitHub certificates are gone. Checked against Supabase's live certificate with WE1 removed.
 
 Devices on older firmware keep working against the new backend in the meantime: they ignore the new response fields, retry the new 503 for "no active term", and their late offline scans now replace the 15:00 absent mark.
 

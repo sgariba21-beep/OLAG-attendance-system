@@ -1,6 +1,6 @@
 # Firmware 1.13 Bench Checklist
 
-Bench checks for the `oled-and-reliability` branch (firmware 1.2.0 → 1.13.1, plus the
+Bench checks for the `oled-and-reliability` branch (firmware 1.2.0 → 1.13.2, plus the
 enrollment backend/dashboard changes). Everything below compiles (arduino-cli, ESP32
 core 3.3.7, 94% of the app partition) and the backend logic was tested against an
 in-memory database and PGlite, but **none of it has run on hardware yet**.
@@ -55,20 +55,22 @@ Fill in the Pass/Fail column as you go.
 | 4.8 | Run Clear all on a device | `ERASED` for 5 s; every student of that device shows no fingers on the dashboard | ☐ Pass ☐ Fail |
 | 4.9 | Start an enrollment job, pull the device's power right after `ENROLLED`, power it back on | The job still ends `Completed` (report retried from flash, or the job is re-delivered and recognised) — never stuck `In progress` | ☐ Pass ☐ Fail |
 
-## 5. Watchdog + OTA (1.8.0, 1.9.0)
+## 5. Watchdog + OTA (1.8.0, 1.9.0, 1.13.2)
 
 | # | Step | Expected Result | Pass / Fail |
 |---|---|---|---|
 | 5.1 | Keep WiFi up but block the Supabase host (e.g. router firewall rule), then scan | Within ~1 min the idle screen says `No server` and the `N queued` banner shows; Serial shows WiFi re-associations every 60 s; after ~5 min the device reboots by itself | ☐ Pass ☐ Fail |
 | 5.2 | Remove the block | Queue drains, banner clears, `Online` | ☐ Pass ☐ Fail |
-| 5.3 | Publish a GitHub release tagged with a **lower** version than the device's (e.g. `OLAG-v1.0.0`) and reboot | Serial: `OTA: No newer firmware available.`; nothing flashed | ☐ Pass ☐ Fail |
-| 5.4 | Publish `OLAG-v1.13.2` (any newer build) and reboot | After a random 0–120 s delay: `OTA UPDATE` with a rising %, `Rebooting...`, device comes back on the new version | ☐ Pass ☐ Fail |
+| 5.3 | With the `firmware` Storage bucket empty, reboot | After a random 0–120 s delay, Serial: `OTA: No firmware published.` | ☐ Pass ☐ Fail |
+| 5.4 | Upload any build renamed `OLAG-v1.0.0.bin` (a **lower** version than the device's) to the bucket and reboot | Serial: `OTA: Current=1.13.2  Latest=1.0.0`, `OTA: No newer firmware available.`; nothing flashed. Delete the file afterwards | ☐ Pass ☐ Fail |
+| 5.5 | Bump `FIRMWARE_VERSION` to `1.13.3`, Export Compiled Binary, upload it as `OLAG-v1.13.3.bin` (see README → Releasing firmware) and reboot | `OTA UPDATE` with a rising %, `Rebooting...`, device comes back on `v1.13.3`. Serial `OTA: Binary size =` shows the file's real size, **not** `-1` | ☐ Pass ☐ Fail |
+| 5.6 | Flash a build with a wrong `DEVICE_SECRET` and reboot | Serial: `OTA: firmware-latest returned 401`; nothing downloaded | ☐ Pass ☐ Fail |
 
 ## 6. OLED (1.10.0 – 1.13.1)
 
 | # | Step | Expected Result | Pass / Fail |
 |---|---|---|---|
-| 6.1 | Power on | Clean screen (no noise) → `v1.13.1` + class name → idle clock | ☐ Pass ☐ Fail |
+| 6.1 | Power on | Clean screen (no noise) → `v1.13.2` + class name → idle clock | ☐ Pass ☐ Fail |
 | 6.2 | Idle screen | Correct local time (Ghana = UTC), class name, `Online` | ☐ Pass ☐ Fail |
 | 6.3 | Leave untouched for 2 minutes, then touch the sensor | Panel turns off; any finger turns it back on | ☐ Pass ☐ Fail |
 | 6.4 | Scan a student online | `SCANNED` + first name in the same instant as the green LED, then `PRESENT` within ~1–2 s | ☐ Pass ☐ Fail |

@@ -1,1 +1,3 @@
 secrets.h
+# Export Compiled Binary writes here; every build has DEVICE_SECRET compiled in.
+build/

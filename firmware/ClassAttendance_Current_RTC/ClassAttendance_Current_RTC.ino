@@ -27,8 +27,8 @@ String CLASS_ID   = "";
 String CLASS_NAME = "";
 
 /* ========= OTA CONFIG ========= */
-#define FIRMWARE_VERSION     "1.13.1"        // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash. 1.6.0: deleting one finger deletes THAT finger's slot. 1.7.0: won't enroll over an occupied sensor slot unless approved. 1.8.0: server-reachability + heap watchdog. 1.9.0: OTA never downgrades; boot check jittered. 1.10.0: OLED -- boot splash + idle clock screen. 1.11.0: OLED scan cards with the server's verdict. 1.12.0: OLED enrollment, master-confirm and setup-portal screens. 1.13.0: OLED status screens -- offline banner, OTA progress, NO SENSOR / AUTH FAIL / NO CLASS. 1.13.1: portal can't hang on a lock held by a suspended task)
-#define OTA_REPO_API         "https://api.github.com/repos/sgariba21-beep/OLAG-attendance-system/releases/latest"
+#define FIRMWARE_VERSION     "1.13.2"        // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash. 1.6.0: deleting one finger deletes THAT finger's slot. 1.7.0: won't enroll over an occupied sensor slot unless approved. 1.8.0: server-reachability + heap watchdog. 1.9.0: OTA never downgrades; boot check jittered. 1.10.0: OLED -- boot splash + idle clock screen. 1.11.0: OLED scan cards with the server's verdict. 1.12.0: OLED enrollment, master-confirm and setup-portal screens. 1.13.0: OLED status screens -- offline banner, OTA progress, NO SENSOR / AUTH FAIL / NO CLASS. 1.13.1: portal can't hang on a lock held by a suspended task. 1.13.2: OTA from the private Supabase `firmware` bucket via firmware-latest (GitHub releases of the private repo were unreachable); certs.h trusts Google's roots, not just the WE1 intermediate)
+#define FIRMWARE_LATEST_URL  "https://tvlbcknirasvtwkikkpf.supabase.co/functions/v1/firmware-latest"
 /* ============================== */
 
 /* Fingerprint UART pins (change to your wiring) */
@@ -772,7 +772,7 @@ bool postJSONToUrl(const String &jsonPayload, const char* targetUrl, int &outHtt
       break;
     }
     http.addHeader("Content-Type", "application/json");
-    // Authenticate with the edge functions — all three device-facing functions check this header.
+    // Authenticate with the edge functions — every device-facing function checks this header.
     http.addHeader("x-device-secret", DEVICE_SECRET);
     int code = http.POST(jsonPayload);
     outHttpCode = code;
@@ -1942,41 +1942,32 @@ void checkAndApplyOTA() {
   Serial.println("OTA: Checking for update...");
   String binUrl = "";
 
-  // === Scope 1: API call — freed completely before download begins ===
+  // === Scope 1: ask the server — freed completely before download begins ===
+  // firmware-latest names the newest <SYSTEM_TYPE>-v<version>.bin in the
+  // private `firmware` Storage bucket and hands back a short-lived signed URL
+  // for it. Builds carry DEVICE_SECRET, so they can't sit anywhere public;
+  // the function checks x-device-secret (postJSONToUrl sends it) like the
+  // other device functions.
   {
-    WiFiClientSecure apiClient;
-    apiClient.setCACert(ROOT_CA_BUNDLE);
-    HTTPClient http;
-    http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-    http.setTimeout(15000);
-    http.setUserAgent("ESP32-Attendance/1.0");
+    JsonDocument req;
+    req["system_type"] = SYSTEM_TYPE;
+    req["version"]     = FIRMWARE_VERSION;
+    String reqBody;
+    serializeJson(req, reqBody);
 
-    if (!http.begin(apiClient, OTA_REPO_API)) {
-      Serial.println("OTA: Failed to begin API request");
+    int code = 0;
+    String body;
+    if (!postJSONToUrl(reqBody, FIRMWARE_LATEST_URL, code, body)) {
+      Serial.printf("OTA: firmware-latest returned %d\n", code);
       return;
     }
-    int code = http.GET();
-    if (code != 200) {
-      Serial.printf("OTA: API returned %d\n", code);
-      http.end();
-      return;
-    }
-    String body = http.getString();
-    http.end();
-
-    // The release payload is tens of KB and we need two things from it. The
-    // filter keeps the parsed document tiny instead of materialising every
-    // field of every asset.
-    JsonDocument filter;
-    filter["tag_name"] = true;
-    filter["assets"][0]["browser_download_url"] = true;
 
     JsonDocument doc;
-    DeserializationError err = deserializeJson(doc, body, DeserializationOption::Filter(filter));
+    DeserializationError err = deserializeJson(doc, body);
     if (err) { Serial.printf("OTA: JSON parse failed: %s\n", err.c_str()); return; }
 
     String latestTag = doc["tag_name"] | "";
-    if (latestTag.length() == 0) { Serial.println("OTA: No tag_name in response"); return; }
+    if (latestTag.length() == 0) { Serial.println("OTA: No firmware published."); return; }
 
     // Check this release belongs to this variant
     String expectedPrefix = String(SYSTEM_TYPE) + "-v";
@@ -1997,15 +1988,11 @@ void checkAndApplyOTA() {
       return;
     }
 
-    // First .bin asset wins.
-    for (JsonObject asset : doc["assets"].as<JsonArray>()) {
-      String candidate = asset["browser_download_url"] | "";
-      if (candidate.endsWith(".bin")) { binUrl = candidate; break; }
-    }
-    // body and apiClient destroyed here as scope exits
+    binUrl = doc["url"] | "";
+    // body and doc destroyed here as scope exits
   }
 
-  if (binUrl.length() == 0) { Serial.println("OTA: No .bin asset found in release"); return; }
+  if (binUrl.length() == 0) { Serial.println("OTA: No download URL in response"); return; }
   Serial.printf("OTA: Downloading from %s\n", binUrl.c_str());
   Serial.printf("OTA: Free heap before download: %u bytes\n", esp_get_free_heap_size());
 
@@ -2684,8 +2671,8 @@ void setup() {
 
   // OTA check: runs after sensor and tasks are ready so LED feedback works.
   // Random 0-120 s delay first: after a school-wide power cut every device
-  // boots at once, and GitHub allows only 60 unauthenticated API calls per
-  // hour per IP -- the whole school shares one public IP. Scanning works
+  // boots at once, and when a new build is up they would all pull it
+  // (~1.2 MB each) over the school's one connection together. Scanning works
   // throughout (the tasks are already running).
   if (WiFi.status() == WL_CONNECTED) {
     uint32_t jitterMs = esp_random() % 120000UL;
