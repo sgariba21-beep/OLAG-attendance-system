@@ -2,6 +2,20 @@
 
 Biometric classroom attendance tracking system. ESP32 devices with R503 fingerprint sensors record student attendance; a Next.js dashboard backed by Supabase provides real-time reporting and management.
 
+## Documentation
+
+| Guide | For |
+|---|---|
+| [Setup and operations guide](docs/setup-guide.md) | Whoever runs the system: cloud services, building and flashing devices, enrollment, bench testing, going live, firmware updates, term and year-end jobs, troubleshooting, secrets |
+| [Super admin manual](docs/manual-super-admin.md) | Super admin accounts: every dashboard page, enrollment, promotion, accounts |
+| [Admin manual](docs/manual-admin.md) | Admin accounts: attendance, students, terms and holidays, promotion |
+| [Teacher manual](docs/manual-teacher.md) | Teacher accounts: reading their class's attendance and the classroom device |
+| [Firmware bench checklist](docs/firmware-1.13-bench-checklist.md) · [End-to-end checklist](docs/e2e-testing-checklist.md) | Testing a device or a release |
+
+Print-ready PDFs of the four guides are in [`docs/pdf/`](docs/pdf/). After editing a guide, rebuild them with `npm install` then `npm run build` in that folder; the build uses the Chrome or Edge already on the computer.
+
+This README is the technical reference: architecture, schema, auth model and file layout.
+
 ---
 
 ## Architecture
@@ -213,7 +227,7 @@ OLAG-attendance-system/
 │       │                                          update-enrollment-job, mark-absent,
 │       │                                          firmware-latest
 │       └── migrations/                          ← all DB migrations (apply in order)
-├── docs/                                        ← test checklists
+├── docs/                                        ← setup guide, role manuals, test checklists
 ├── hardware/                                    ← PCB (KiCad) and enclosure (FreeCAD/3MF)
 └── frontend/
     ├── proxy.ts                                 ← Next.js middleware (NOT middleware.ts)

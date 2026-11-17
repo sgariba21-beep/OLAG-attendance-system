@@ -1,0 +1,252 @@
+/* Print styles for the PDF guides. Navy and gold follow the school crest. */
+
+:root {
+  --navy: #1b2a5e;
+  --navy-soft: #eef1f8;
+  --gold: #c59a2b;
+  --gold-soft: #fbf6e8;
+  --ink: #1f2430;
+  --muted: #5b6475;
+  --rule: #d7dce8;
+  --code-bg: #f3f5fa;
+}
+
+@page {
+  size: A4;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+html {
+  font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  font-size: 10pt;
+  line-height: 1.5;
+  color: var(--ink);
+}
+
+body {
+  margin: 0;
+}
+
+/* ── Title block ─────────────────────────────────────────────────────────── */
+
+.doc-head {
+  display: flex;
+  align-items: center;
+  gap: 16pt;
+  padding-bottom: 14pt;
+  margin-bottom: 18pt;
+  border-bottom: 3pt solid var(--gold);
+}
+
+.doc-head .logo {
+  width: 64pt;
+  height: auto;
+  flex-shrink: 0;
+}
+
+.doc-head .kicker {
+  font-size: 8.5pt;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--gold);
+}
+
+.doc-head h1 {
+  margin: 2pt 0 4pt;
+  font-size: 24pt;
+  line-height: 1.15;
+  font-weight: 700;
+  color: var(--navy);
+}
+
+.doc-head .meta {
+  font-size: 9pt;
+  color: var(--muted);
+}
+
+/* ── Headings ───────────────────────────────────────────────────────────── */
+
+h2, h3, h4 {
+  color: var(--navy);
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+h2 {
+  margin: 22pt 0 8pt;
+  padding-bottom: 4pt;
+  font-size: 15pt;
+  font-weight: 700;
+  border-bottom: 1.5pt solid var(--gold);
+}
+
+h3 {
+  margin: 16pt 0 6pt;
+  font-size: 12pt;
+  font-weight: 650;
+}
+
+h4 {
+  margin: 12pt 0 4pt;
+  font-size: 10.5pt;
+}
+
+/* Section dividers in the Markdown; the h2 rule already separates sections. */
+hr {
+  display: none;
+}
+
+/* ── Text ───────────────────────────────────────────────────────────────── */
+
+p {
+  margin: 0 0 7pt;
+  orphans: 3;
+  widows: 3;
+}
+
+strong {
+  font-weight: 650;
+  color: #11182c;
+}
+
+a {
+  color: var(--navy);
+  text-decoration: none;
+  border-bottom: 0.6pt solid rgba(27, 42, 94, 0.35);
+}
+
+/* References to another guide: those are separate files, so plain text. */
+.xref {
+  font-style: italic;
+  color: var(--navy);
+}
+
+ul, ol {
+  margin: 0 0 8pt;
+  padding-left: 18pt;
+}
+
+li {
+  margin: 2pt 0;
+}
+
+li > ul, li > ol {
+  margin: 2pt 0 2pt;
+}
+
+/* Contents list right under the "Contents" heading. */
+.toc {
+  columns: 2;
+  column-gap: 24pt;
+  padding-left: 18pt;
+  margin-bottom: 4pt;
+}
+
+.toc li {
+  break-inside: avoid;
+}
+
+/* ── Code ───────────────────────────────────────────────────────────────── */
+
+code {
+  font-family: "Cascadia Mono", Consolas, "Courier New", monospace;
+  font-size: 0.88em;
+  background: var(--code-bg);
+  border-radius: 2pt;
+  padding: 0.5pt 1.5pt;
+}
+
+pre {
+  margin: 4pt 0 10pt;
+  padding: 8pt 10pt;
+  background: var(--code-bg);
+  border: 0.75pt solid var(--rule);
+  border-left: 3pt solid var(--gold);
+  border-radius: 3pt;
+  font-size: 8.6pt;
+  line-height: 1.35;
+  white-space: pre;
+  overflow: hidden;
+  break-inside: avoid;
+}
+
+pre code {
+  background: none;
+  padding: 0;
+  font-size: inherit;
+}
+
+/* ── Tables ─────────────────────────────────────────────────────────────── */
+
+table {
+  width: 100%;
+  margin: 4pt 0 12pt;
+  border-collapse: collapse;
+  font-size: 9pt;
+  line-height: 1.4;
+}
+
+thead {
+  display: table-header-group;
+}
+
+th {
+  background: var(--navy);
+  color: #fff;
+  font-weight: 600;
+  text-align: left;
+  padding: 5pt 7pt;
+}
+
+td {
+  padding: 4.5pt 7pt;
+  border-bottom: 0.75pt solid var(--rule);
+  vertical-align: top;
+}
+
+tbody tr:nth-child(even) td {
+  background: var(--navy-soft);
+}
+
+tr {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+table.keep {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+/* A long table that does split leaves at least two rows on each side. */
+tbody tr:first-child,
+tbody tr:nth-last-child(2) {
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+/* A lead-in line ("Across the top:") stays with the table or list it introduces. */
+p:has(+ table), p:has(+ ul), p:has(+ ol), p:has(+ pre) {
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+td code, th code {
+  font-size: 0.92em;
+  white-space: nowrap;
+}
+
+/* The first paragraph ("For: …") reads as a lead-in. */
+.doc-head + p {
+  font-size: 10.5pt;
+  padding: 8pt 10pt;
+  background: var(--gold-soft);
+  border-left: 3pt solid var(--gold);
+  border-radius: 2pt;
+}

@@ -1,0 +1,13 @@
+{
+  "name": "olag-docs-pdf",
+  "private": true,
+  "type": "module",
+  "description": "Builds the PDF versions of the guides in docs/ with the locally installed Chrome or Edge.",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "marked": "15.0.12",
+    "puppeteer-core": "24.10.0"
+  }
+}
