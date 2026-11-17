@@ -168,7 +168,7 @@ export function AcademicView({ terms }: Props) {
         open={confirmTarget !== null}
         onOpenChange={(v) => { if (!v) setConfirmTarget(null) }}
         title="Delete term?"
-        description={confirmTarget ? `This will permanently delete ${confirmTarget.term} ${confirmTarget.year}. All attendance records for this term will be unlinked.` : ''}
+        description={confirmTarget ? `This will permanently delete ${confirmTarget.term} ${confirmTarget.year}. A term that already has attendance records can't be deleted.` : ''}
         confirmLabel="Delete term"
         loading={loadingId === confirmTarget?.id}
         onConfirm={async () => {

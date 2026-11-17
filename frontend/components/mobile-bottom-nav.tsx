@@ -59,8 +59,9 @@ export function MobileBottomNav({ role }: { role: UserRole }) {
         />
       )}
 
-      {/* "More" panel */}
-      {open && visibleMore.length > 0 && (
+      {/* "More" panel. Every role gets it: it holds Sign out, even for a
+          teacher with no extra pages to list. */}
+      {open && (
         <div className="md:hidden fixed bottom-14 left-0 right-0 z-50 bg-sidebar border-t border-sidebar-border rounded-t-xl px-3 py-3 space-y-0.5 animate-in slide-in-from-bottom-4 duration-200">
           <div className="flex items-center justify-between px-3 pb-2">
             <span className="text-xs font-semibold uppercase tracking-wider text-sidebar-foreground/50">
@@ -92,7 +93,7 @@ export function MobileBottomNav({ role }: { role: UserRole }) {
             </Link>
           ))}
 
-          <div className="pt-1 border-t border-sidebar-border mt-1">
+          <div className={cn('pt-1', visibleMore.length > 0 && 'border-t border-sidebar-border mt-1')}>
             <button
               onClick={handleSignOut}
               className="flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-sm font-medium text-sidebar-foreground/55 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground transition-colors"
@@ -125,22 +126,20 @@ export function MobileBottomNav({ role }: { role: UserRole }) {
           )
         })}
 
-        {visibleMore.length > 0 && (
-          <button
-            onClick={() => setOpen((v) => !v)}
-            aria-expanded={open}
-            aria-label="More navigation"
-            className={cn(
-              'flex flex-1 flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors',
-              isMoreActive || open
-                ? 'text-sidebar-foreground'
-                : 'text-sidebar-foreground/45 hover:text-sidebar-foreground/75'
-            )}
-          >
-            <MoreHorizontal className={cn('h-5 w-5', (isMoreActive || open) ? 'text-sidebar-primary' : '')} />
-            <span>More</span>
-          </button>
-        )}
+        <button
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          aria-label="More navigation"
+          className={cn(
+            'flex flex-1 flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors',
+            isMoreActive || open
+              ? 'text-sidebar-foreground'
+              : 'text-sidebar-foreground/45 hover:text-sidebar-foreground/75'
+          )}
+        >
+          <MoreHorizontal className={cn('h-5 w-5', (isMoreActive || open) ? 'text-sidebar-primary' : '')} />
+          <span>More</span>
+        </button>
       </nav>
     </>
   )

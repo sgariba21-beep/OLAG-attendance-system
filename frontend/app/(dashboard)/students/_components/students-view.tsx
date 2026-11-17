@@ -227,6 +227,7 @@ export function StudentsView({ students, devices, role }: Props) {
         student={editing}
         devices={devices}
         usedFids={usedFids}
+        canEnroll={role === 'super_admin'}
       />
 
       <ConfirmDialog

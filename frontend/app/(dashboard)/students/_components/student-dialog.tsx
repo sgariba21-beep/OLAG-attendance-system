@@ -22,6 +22,8 @@ type Props = {
   devices: Device[]
   /** Map of device_id → list of FIDs already in use (for slot suggestion). */
   usedFids: Record<string, number[]>
+  /** Enrollment jobs are super-admin only; other roles see the fingers read-only. */
+  canEnroll: boolean
 }
 
 type EnrollStep = {
@@ -205,10 +207,20 @@ function FingerEditRow({ label, slot, fid, studentId, deviceId, defaultFid }: Fi
   )
 }
 
+// ─── read-only finger row for roles that can't queue enrollment jobs ─────────
+function FingerStatusRow({ label, fid }: { label: string; fid: number }) {
+  return (
+    <div className="flex items-center gap-2">
+      <span className="text-sm w-20 shrink-0 text-muted-foreground">{label}</span>
+      <span className="tabular-nums text-sm">{fid ? `Slot ${fid}` : 'Not enrolled'}</span>
+    </div>
+  )
+}
+
 // ─── main dialog ─────────────────────────────────────────────────────────────
 const emptyForm = { sid: '', fullname: '', device_id: '' }
 
-export function StudentDialog({ open, onOpenChange, student, devices, usedFids }: Props) {
+export function StudentDialog({ open, onOpenChange, student, devices, usedFids, canEnroll }: Props) {
   const [form, setForm] = useState(emptyForm)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
@@ -284,26 +296,35 @@ export function StudentDialog({ open, onOpenChange, student, devices, usedFids }
               <span className="font-medium text-foreground">{enrollStep.fullname}</span> has been added to{' '}
               <span className="font-medium text-foreground">{enrollStep.deviceName}</span>.
             </p>
-            <p className="text-sm font-medium">Enroll fingerprints now?</p>
-            <div className="space-y-3">
-              <FingerEnrollRow
-                label="Finger 1"
-                slot="fin1"
-                studentId={enrollStep.studentId}
-                deviceId={enrollStep.deviceId}
-                defaultFid={baseFid}
-              />
-              <FingerEnrollRow
-                label="Finger 2"
-                slot="fin2"
-                studentId={enrollStep.studentId}
-                deviceId={enrollStep.deviceId}
-                defaultFid={baseFid + 1 <= 127 ? baseFid + 1 : baseFid}
-              />
-            </div>
-            <p className="text-xs text-muted-foreground">
-              You can also enroll later using the Enroll buttons on the student row.
-            </p>
+            {canEnroll ? (
+              <>
+                <p className="text-sm font-medium">Enroll fingerprints now?</p>
+                <div className="space-y-3">
+                  <FingerEnrollRow
+                    label="Finger 1"
+                    slot="fin1"
+                    studentId={enrollStep.studentId}
+                    deviceId={enrollStep.deviceId}
+                    defaultFid={baseFid}
+                  />
+                  <FingerEnrollRow
+                    label="Finger 2"
+                    slot="fin2"
+                    studentId={enrollStep.studentId}
+                    deviceId={enrollStep.deviceId}
+                    defaultFid={baseFid + 1 <= 127 ? baseFid + 1 : baseFid}
+                  />
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  You can also enroll later: click Edit on the student&apos;s row.
+                </p>
+              </>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                A super admin needs to enroll their fingerprints before they can scan in. Until then
+                they&apos;ll be marked absent each day.
+              </p>
+            )}
           </div>
           <DialogFooter>
             <Button onClick={() => onOpenChange(false)}>Done</Button>
@@ -366,24 +387,36 @@ export function StudentDialog({ open, onOpenChange, student, devices, usedFids }
             return (
               <div className="space-y-2">
                 <Label>Fingerprints</Label>
-                <div className="space-y-2 rounded-lg border p-3">
-                  <FingerEditRow
-                    label="Finger 1"
-                    slot="fin1"
-                    fid={student.fin1 ?? 0}
-                    studentId={student.id}
-                    deviceId={student.device_id}
-                    defaultFid={baseFid}
-                  />
-                  <FingerEditRow
-                    label="Finger 2"
-                    slot="fin2"
-                    fid={student.fin2 ?? 0}
-                    studentId={student.id}
-                    deviceId={student.device_id}
-                    defaultFid={baseFid + 1 <= 127 ? baseFid + 1 : baseFid}
-                  />
-                </div>
+                {canEnroll ? (
+                  <div className="space-y-2 rounded-lg border p-3">
+                    <FingerEditRow
+                      label="Finger 1"
+                      slot="fin1"
+                      fid={student.fin1 ?? 0}
+                      studentId={student.id}
+                      deviceId={student.device_id}
+                      defaultFid={baseFid}
+                    />
+                    <FingerEditRow
+                      label="Finger 2"
+                      slot="fin2"
+                      fid={student.fin2 ?? 0}
+                      studentId={student.id}
+                      deviceId={student.device_id}
+                      defaultFid={baseFid + 1 <= 127 ? baseFid + 1 : baseFid}
+                    />
+                  </div>
+                ) : (
+                  <>
+                    <div className="space-y-2 rounded-lg border p-3">
+                      <FingerStatusRow label="Finger 1" fid={student.fin1 ?? 0} />
+                      <FingerStatusRow label="Finger 2" fid={student.fin2 ?? 0} />
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      Only a super admin can enroll or delete fingerprints.
+                    </p>
+                  </>
+                )}
               </div>
             )
           })()}
