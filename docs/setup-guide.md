@@ -247,14 +247,13 @@ Print-ready files are in `hardware/CAD files/` (base, lid, and an outer shell fo
 The master finger is the key to the device's setup page. Enroll one for each device (an administrator's finger, not a student's).
 
 1. Dashboard → **Enrollment → New job → Reg. master**.
-2. Choose the device, type a name (for example `Principal`) and a **sensor slot**.
-   - Put masters at the **top of the range (127, then 126)**. The dashboard suggests student slots from 1 upward, so they never meet.
+2. Choose the device and type a name (for example `Principal`). The **Sensor slot** box fills in the lowest free slot on that device by itself; keep it.
 3. **Create job.** Within a few seconds the device shows `PRESS 1/2`. Press the finger, lift when it says `REMOVE`, press again at `PRESS 2/2`. It shows `ENROLLED`, and the job turns **Completed**.
 4. Test it: scan the master finger, **lift**, and scan it again within 8 seconds. The device shows `CONFIRM?`, then `CONFIRMED` and the setup screen. The setup page closes by itself after 5 minutes with nobody connected.
 
 ### 8.2 Students
 
-The quickest way is **Students → Edit** on the student → under **Fingerprints**, **+ Enroll Finger 1** → **Queue job**. The slot is suggested for you. The student then follows the device's prompts, as above. Enroll **both fingers** if you can: if one finger is cut or dirty, the other still works.
+The quickest way is **Students → Edit** on the student → under **Fingerprints**, **+ Enroll Finger 1** → **Queue job**. The lowest free slot is filled in for you. The student then follows the device's prompts, as above. Enroll **both fingers** if you can: if one finger is cut or dirty, the other still works.
 
 The **Enrollment** page shows every job and its result. If a job fails, the Note column says why in plain words. See the [Enrollment section of the super admin manual](manual-super-admin.md#enrollment) for every command and status.
 
@@ -464,7 +463,7 @@ Other habits:
 | Absent marking | 15:00 Ghana time (UTC), Monday to Friday, not on holidays or outside the term |
 | Scan cooldown | 60 seconds per student |
 | Enrollment press timeout | 20 seconds |
-| Sensor slots | 1–127 per device (masters at the top, students from 1) |
+| Sensor slots | 1–127 per device; the dashboard fills in the lowest free one |
 | Display sleeps | After 2 minutes; any finger wakes it |
 | Dashboard auto sign-out | 10 minutes without activity |
 | Login lockout | 3 wrong passwords → 5 minutes |

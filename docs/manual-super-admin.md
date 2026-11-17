@@ -106,7 +106,7 @@ There's no button to edit or delete an attendance record. A genuine mistake has 
 
 1. **Add student**.
 2. Enter **Full name**, **School ID** and **Class**, then **Add student**.
-3. The next screen offers to enroll fingerprints straight away. Click **+ Enroll Finger 1**; a free sensor slot is suggested. Click **Queue job**, then have the student follow the prompts on the class device ([At the device](#at-the-device)). Repeat for Finger 2.
+3. The next screen offers to enroll fingerprints straight away. Click **+ Enroll Finger 1**; the lowest free sensor slot is filled in. Click **Queue job**, then have the student follow the prompts on the class device ([At the device](#at-the-device)). Repeat for Finger 2.
 4. Click **Done**. You can also enroll later from **Edit**.
 
 **The School ID is stored on the device when the finger is enrolled**, and the device sends it with every scan. Make sure it's right before enrolling. If you change it afterwards, that student's scans are refused (`Not on roster`) until you re-enroll them.
@@ -227,10 +227,16 @@ Then **Create job**.
 
 **Sensor slots** are numbered 1–127 on each device. Each finger needs its own slot.
 
-- When you enroll from the Students page, the next free student slot is suggested.
-- Keep master fingers at the top (127, 126) so they never clash with student slots.
-- If the slot you choose is already in use, a warning names who has it. Choose **Pick another slot**, or **Overwrite slot N** if that fingerprint really should be replaced.
-- **Allow overwriting an occupied slot** (Register and Reg. master) is for when the dashboard thinks a slot is free but the device has something stored in it. Without it, the device refuses to replace a stored fingerprint.
+- **The slot box fills itself in** with the lowest free slot on the chosen device, for Register and Reg. master here and for **+ Enroll Finger** on the Students page. "Free" means no student's finger (inactive students included), no master finger and no job still waiting is using it. You can type a different number; it won't be changed back.
+- If every slot is in use, the box says so. Delete fingers that are no longer needed (for example of students who've left).
+
+**What stops you enrolling over someone else's fingerprint.** Three checks, in order:
+
+1. **When you create the job,** the dashboard checks its records: a student's finger, a master finger, or another job waiting for that slot. If it finds one, nothing is queued. A warning names who has the slot; choose **Pick another slot**, or **Overwrite slot N** if that fingerprint really should be replaced.
+2. **On the device,** before storing anything, it asks the sensor whether the slot already holds a fingerprint. This catches anything the records missed. If the slot is taken and you didn't approve an overwrite, it refuses: the screen shows `OCCUPIED` and the job fails with "Sensor slot already holds a fingerprint (not overwritten)". (One exception: a job resent after a restart, where the slot already holds that same student's finger, is simply reported as done.)
+3. **Ticking "Allow overwriting an occupied slot"** turns off **both** checks for that job. Only tick it when the dashboard says a slot is free but the device keeps refusing it, and you're sure the stored fingerprint isn't needed.
+
+**After an overwrite**, the student whose finger was replaced still shows as enrolled in that slot. Delete that finger from their record (**Students → Edit → Delete**). The device sees the slot isn't theirs any more, deletes nothing, and the dashboard clears their record.
 
 **Clear all** has no extra confirmation once you click **Create job**. It's meant for the start of the school year (after promotion) or for a replacement device. Afterwards every student of that device shows as not enrolled, and you must enroll a new master finger.
 
