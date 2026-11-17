@@ -54,6 +54,29 @@ Deno.serve(async (req: Request) => {
       }
     }
 
+    // A register that completes into a slot replaced whatever the sensor held
+    // there (an approved overwrite, or nothing). Any student whose record
+    // still names this slot on this device -- another student, or this
+    // student's other finger -- no longer has a finger there: free it, so two
+    // records never claim one slot. The finger just enrolled gets its slot
+    // set again below. Before the job is marked completed, for the same
+    // reason as the clear-all reset; skipped for a duplicate report of an
+    // already-completed job, which may arrive after the slot moved on.
+    if (status === "completed" && job && job.status !== "completed" && job.device_id && fid > 0 &&
+        (job.command === "register-master" ||
+         (job.command === "register" && student_id && finger_slot))) {
+      for (const column of ["fin1", "fin2"]) {
+        const { error: clearError } = await supabase
+          .from("students")
+          .update({ [column]: 0 })
+          .eq("device_id", job.device_id)
+          .eq(column, fid);
+        if (clearError) {
+          return json({ error: `Slot clear failed: ${clearError.message}` }, 500);
+        }
+      }
+    }
+
     const jobUpdate: Record<string, unknown> = { status };
     // The device's failure reason goes to last_error, not note: note holds the
     // master's name on register-master jobs and must not be overwritten.

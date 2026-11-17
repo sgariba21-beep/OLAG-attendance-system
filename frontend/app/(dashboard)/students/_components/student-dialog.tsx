@@ -11,7 +11,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect } from '@/components/ui/native-select'
 import { createStudent, updateStudent } from '../_actions'
-import { createEnrollmentJob } from '../../enrollment/_actions'
+import { createEnrollmentJob, getFreeSlots } from '../../enrollment/_actions'
 import type { StudentWithDevice } from '../page'
 import type { Device } from '@/lib/types'
 
@@ -20,8 +20,6 @@ type Props = {
   onOpenChange: (open: boolean) => void
   student: StudentWithDevice | null
   devices: Device[]
-  /** Map of device_id → list of FIDs already in use (for slot suggestion). */
-  usedFids: Record<string, number[]>
   /** Enrollment jobs are super-admin only; other roles see the fingers read-only. */
   canEnroll: boolean
 }
@@ -33,12 +31,12 @@ type EnrollStep = {
   deviceName: string
 }
 
-function nextAvailableFid(deviceId: string, usedFids: Record<string, number[]>): number {
-  const used = new Set(usedFids[deviceId] ?? [])
-  for (let i = 1; i <= 127; i++) {
-    if (!used.has(i)) return i
-  }
-  return 1
+/** Suggested slots for the fingers not yet enrolled, in order, from the device's lowest free slots. */
+function suggestSlots(fin1: number, fin2: number, free: number[]): { fin1: number; fin2: number } {
+  const next = [...free]
+  const s1 = fin1 ? fin1 : (next.shift() ?? 1)
+  const s2 = fin2 ? fin2 : (next.shift() ?? s1)
+  return { fin1: s1, fin2: s2 }
 }
 
 // ─── inline finger enroll row used in step 2 ────────────────────────────────
@@ -220,16 +218,19 @@ function FingerStatusRow({ label, fid }: { label: string; fid: number }) {
 // ─── main dialog ─────────────────────────────────────────────────────────────
 const emptyForm = { sid: '', fullname: '', device_id: '' }
 
-export function StudentDialog({ open, onOpenChange, student, devices, usedFids, canEnroll }: Props) {
+export function StudentDialog({ open, onOpenChange, student, devices, canEnroll }: Props) {
   const [form, setForm] = useState(emptyForm)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [enrollStep, setEnrollStep] = useState<EnrollStep | null>(null)
+  // The device's lowest free sensor slots, for the device they were looked up for.
+  const [freeSlots, setFreeSlots] = useState<{ deviceId: string; fids: number[] } | null>(null)
 
   useEffect(() => {
     if (open) {
       setError(null)
       setEnrollStep(null)
+      setFreeSlots(null)
       setForm(
         student
           ? { sid: student.sid, fullname: student.fullname, device_id: student.device_id }
@@ -242,6 +243,22 @@ export function StudentDialog({ open, onOpenChange, student, devices, usedFids, 
     // to re-run this effect mid-flow and wipe the enrollment step.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, student?.id])
+
+  // Look up the free slots once per open, for the device the fingers go on:
+  // the new student's class, or the edited student's saved class. Two at most,
+  // one per finger. The same lookup as the Enrollment page, so masters and
+  // queued jobs are left alone.
+  const slotDeviceId = canEnroll ? (enrollStep?.deviceId ?? student?.device_id ?? null) : null
+  useEffect(() => {
+    if (!open || !slotDeviceId) return
+    let cancelled = false
+    getFreeSlots(slotDeviceId, 2).then((fids) => {
+      if (!cancelled) setFreeSlots({ deviceId: slotDeviceId, fids })
+    })
+    return () => { cancelled = true }
+  }, [open, slotDeviceId])
+  const slotsReady = slotDeviceId !== null && freeSlots?.deviceId === slotDeviceId
+  const findingSlots = <p className="text-xs text-muted-foreground">Finding free sensor slots…</p>
 
   function set(field: string, value: string) {
     setForm((f) => ({ ...f, [field]: value }))
@@ -284,7 +301,7 @@ export function StudentDialog({ open, onOpenChange, student, devices, usedFids, 
 
   // ── step 2: enrollment offer ───────────────────────────────────────────────
   if (enrollStep) {
-    const baseFid = nextAvailableFid(enrollStep.deviceId, usedFids)
+    const slots = suggestSlots(0, 0, slotsReady ? freeSlots.fids : [])
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent className="sm:max-w-md">
@@ -299,22 +316,24 @@ export function StudentDialog({ open, onOpenChange, student, devices, usedFids, 
             {canEnroll ? (
               <>
                 <p className="text-sm font-medium">Enroll fingerprints now?</p>
-                <div className="space-y-3">
-                  <FingerEnrollRow
-                    label="Finger 1"
-                    slot="fin1"
-                    studentId={enrollStep.studentId}
-                    deviceId={enrollStep.deviceId}
-                    defaultFid={baseFid}
-                  />
-                  <FingerEnrollRow
-                    label="Finger 2"
-                    slot="fin2"
-                    studentId={enrollStep.studentId}
-                    deviceId={enrollStep.deviceId}
-                    defaultFid={baseFid + 1 <= 127 ? baseFid + 1 : baseFid}
-                  />
-                </div>
+                {slotsReady ? (
+                  <div className="space-y-3">
+                    <FingerEnrollRow
+                      label="Finger 1"
+                      slot="fin1"
+                      studentId={enrollStep.studentId}
+                      deviceId={enrollStep.deviceId}
+                      defaultFid={slots.fin1}
+                    />
+                    <FingerEnrollRow
+                      label="Finger 2"
+                      slot="fin2"
+                      studentId={enrollStep.studentId}
+                      deviceId={enrollStep.deviceId}
+                      defaultFid={slots.fin2}
+                    />
+                  </div>
+                ) : findingSlots}
                 <p className="text-xs text-muted-foreground">
                   You can also enroll later: click Edit on the student&apos;s row.
                 </p>
@@ -383,29 +402,31 @@ export function StudentDialog({ open, onOpenChange, student, devices, usedFids, 
           </div>
 
           {student && (() => {
-            const baseFid = nextAvailableFid(student.device_id, usedFids)
+            const slots = suggestSlots(student.fin1 ?? 0, student.fin2 ?? 0, slotsReady ? freeSlots.fids : [])
             return (
               <div className="space-y-2">
                 <Label>Fingerprints</Label>
                 {canEnroll ? (
-                  <div className="space-y-2 rounded-lg border p-3">
-                    <FingerEditRow
-                      label="Finger 1"
-                      slot="fin1"
-                      fid={student.fin1 ?? 0}
-                      studentId={student.id}
-                      deviceId={student.device_id}
-                      defaultFid={baseFid}
-                    />
-                    <FingerEditRow
-                      label="Finger 2"
-                      slot="fin2"
-                      fid={student.fin2 ?? 0}
-                      studentId={student.id}
-                      deviceId={student.device_id}
-                      defaultFid={baseFid + 1 <= 127 ? baseFid + 1 : baseFid}
-                    />
-                  </div>
+                  slotsReady ? (
+                    <div className="space-y-2 rounded-lg border p-3">
+                      <FingerEditRow
+                        label="Finger 1"
+                        slot="fin1"
+                        fid={student.fin1 ?? 0}
+                        studentId={student.id}
+                        deviceId={student.device_id}
+                        defaultFid={slots.fin1}
+                      />
+                      <FingerEditRow
+                        label="Finger 2"
+                        slot="fin2"
+                        fid={student.fin2 ?? 0}
+                        studentId={student.id}
+                        deviceId={student.device_id}
+                        defaultFid={slots.fin2}
+                      />
+                    </div>
+                  ) : findingSlots
                 ) : (
                   <>
                     <div className="space-y-2 rounded-lg border p-3">

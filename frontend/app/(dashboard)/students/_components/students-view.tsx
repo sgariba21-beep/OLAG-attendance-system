@@ -44,16 +44,6 @@ export function StudentsView({ students, devices, role }: Props) {
 
   // ── computed ──────────────────────────────────────────────────────────────
 
-  const usedFids = useMemo(() => {
-    const map: Record<string, number[]> = {}
-    for (const s of students) {
-      if (!map[s.device_id]) map[s.device_id] = []
-      if (s.fin1) map[s.device_id].push(s.fin1)
-      if (s.fin2) map[s.device_id].push(s.fin2)
-    }
-    return map
-  }, [students])
-
   const filtered = useMemo(() => {
     const q = search.toLowerCase().trim()
     return students.filter((s) => {
@@ -226,7 +216,6 @@ export function StudentsView({ students, devices, role }: Props) {
         onOpenChange={setDialogOpen}
         student={editing}
         devices={devices}
-        usedFids={usedFids}
         canEnroll={role === 'super_admin'}
       />
 

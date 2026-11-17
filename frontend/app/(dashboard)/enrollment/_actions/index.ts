@@ -71,18 +71,85 @@ async function slotHolder(supabase: SupabaseAdmin, deviceId: string, fid: number
   }
 
   // Masters live only in job history: the latest completed job that touched
-  // this slot (register-master / delete-master on it, or a clear-all) decides.
+  // this slot (register-master / delete-master on it, a student's register
+  // that overwrote it, or a clear-all) decides.
   const { data: history } = await supabase
     .from('enrollment_jobs')
     .select('command, fid, note')
     .eq('device_id', deviceId)
     .eq('status', 'completed')
-    .or(`and(command.eq.register-master,fid.eq.${fid}),and(command.eq.delete-master,fid.eq.${fid}),command.eq.clearall`)
+    .or(`and(command.eq.register-master,fid.eq.${fid}),and(command.eq.delete-master,fid.eq.${fid}),and(command.eq.register,fid.eq.${fid}),command.eq.clearall`)
     .order('created_at', { ascending: false })
     .limit(1)
   const h = history?.[0]
   if (h && h.command === 'register-master') return `the master finger "${h.note ?? 'Master'}"`
   return null
+}
+
+// Highest sensor slot the firmware uses (MAX_FID).
+const MAX_FID = 127
+
+/**
+ * Every sensor slot on a device that something holds or is about to: a
+ * student's finger (inactive students too -- their templates are still on the
+ * sensor), a master (same job-history rule as slotHolder), or a register job
+ * still queued or running.
+ */
+async function takenSlots(supabase: SupabaseAdmin, deviceId: string): Promise<Set<number>> {
+  const [studentsRes, mastersRes, queuedRes] = await Promise.all([
+    supabase
+      .from('students')
+      .select('fin1, fin2')
+      .eq('device_id', deviceId)
+      .or('fin1.gt.0,fin2.gt.0'),
+    supabase
+      .from('enrollment_jobs')
+      .select('command, fid')
+      .eq('device_id', deviceId)
+      .in('command', ['register-master', 'delete-master', 'register', 'clearall'])
+      .eq('status', 'completed')
+      .order('created_at', { ascending: false }),
+    supabase
+      .from('enrollment_jobs')
+      .select('fid')
+      .eq('device_id', deviceId)
+      .in('command', ['register', 'register-master'])
+      .in('status', ['pending', 'in_progress'])
+      .not('fid', 'is', null),
+  ])
+
+  const taken = new Set<number>()
+  for (const s of studentsRes.data ?? []) {
+    if (s.fin1 > 0) taken.add(s.fin1)
+    if (s.fin2 > 0) taken.add(s.fin2)
+  }
+  // Newest first: a slot's latest master job decides it (a student's register
+  // there means the master was overwritten -- the student is counted above);
+  // a clear-all wiped every slot, so nothing older counts.
+  const decided = new Set<number>()
+  for (const job of mastersRes.data ?? []) {
+    if (job.command === 'clearall') break
+    if (job.fid === null || decided.has(job.fid)) continue
+    decided.add(job.fid)
+    if (job.command === 'register-master') taken.add(job.fid)
+  }
+  for (const job of queuedRes.data ?? []) taken.add(job.fid)
+  return taken
+}
+
+/**
+ * Up to `count` of the lowest free sensor slots on a device, lowest first, to
+ * prefill the enrollment forms. Empty when every slot is taken. A suggestion
+ * only: createEnrollmentJob and the device both still check the slot itself.
+ */
+export async function getFreeSlots(deviceId: string, count = 1): Promise<number[]> {
+  await requireRole('super_admin')
+  const taken = await takenSlots(createAdminClient(), deviceId)
+  const free: number[] = []
+  for (let fid = 1; fid <= MAX_FID && free.length < count; fid++) {
+    if (!taken.has(fid)) free.push(fid)
+  }
+  return free
 }
 
 export async function createEnrollmentJob(data: JobFormData): Promise<JobResult> {

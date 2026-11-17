@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from '@/components/ui/dialog'
@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect } from '@/components/ui/native-select'
-import { createEnrollmentJob, getStudentsByDevice } from '../_actions'
+import { createEnrollmentJob, getFreeSlots, getStudentsByDevice } from '../_actions'
 import type { StudentOption } from '../_actions'
 import type { Device } from '@/lib/types'
 
@@ -52,6 +52,10 @@ export function JobDialog({ open, onOpenChange, devices }: Props) {
   const [loading, setLoading] = useState(false)
   const [deviceStudents, setDeviceStudents] = useState<StudentOption[]>([])
   const [loadingStudents, setLoadingStudents] = useState(false)
+  // Lowest free sensor slot of the device it was looked up for (null: all taken).
+  const [freeSlot, setFreeSlot] = useState<{ deviceId: string; fid: number | null } | null>(null)
+  // The operator typed their own slot: don't replace it with the lookup.
+  const fidEdited = useRef(false)
 
   useEffect(() => {
     if (open) {
@@ -59,6 +63,7 @@ export function JobDialog({ open, onOpenChange, devices }: Props) {
       setConflict(null)
       setAllowOverwrite(false)
       setDeviceStudents([])
+      setFreeSlot(null)
       setForm({ ...empty, device_id: devices[0]?.id ?? '' })
     }
   }, [open, devices])
@@ -83,6 +88,22 @@ export function JobDialog({ open, onOpenChange, devices }: Props) {
   const needsFid       = form.command === 'register' || form.command === 'register-master' || form.command === 'delete-master'
   const needsMasterName = form.command === 'register-master'
   const isRegister      = form.command === 'register' || form.command === 'register-master'
+
+  // Prefill the lowest free slot when a register command meets a device, and
+  // on every open, so the slot of a job just queued isn't offered again.
+  useEffect(() => {
+    if (!open || !form.device_id || !isRegister) return
+    const deviceId = form.device_id
+    fidEdited.current = false
+    let cancelled = false
+    getFreeSlots(deviceId).then(([fid = null]) => {
+      if (cancelled) return
+      setFreeSlot({ deviceId, fid })
+      if (fid !== null && !fidEdited.current) setForm((f) => (f.device_id === deviceId ? { ...f, fid } : f))
+    })
+    return () => { cancelled = true }
+  }, [open, form.device_id, isRegister])
+  const findingSlot = isRegister && freeSlot?.deviceId !== form.device_id
 
   async function handleSubmit(e: React.SyntheticEvent, overwrite = allowOverwrite) {
     e.preventDefault()
@@ -260,10 +281,14 @@ export function JobDialog({ open, onOpenChange, devices }: Props) {
                 min={1}
                 max={127}
                 value={form.fid}
-                onChange={(e) => set('fid', parseInt(e.target.value) || 1)}
+                onChange={(e) => { fidEdited.current = true; set('fid', parseInt(e.target.value) || 1) }}
               />
               <p className="text-xs text-muted-foreground">
-                The slot number to store the template in on the R503 sensor.
+                {!isRegister ? 'The slot number to store the template in on the R503 sensor.'
+                  : findingSlot ? 'Finding the lowest free slot…'
+                  : freeSlot?.fid === null ? 'Every slot on this device is in use. Delete a fingerprint first, or pick a slot to overwrite.'
+                  : form.fid === freeSlot?.fid ? 'The lowest free slot on this device. You can change it.'
+                  : 'The slot number to store the template in on the R503 sensor.'}
               </p>
               {isRegister && (
                 <label className="flex items-start gap-2 text-xs text-muted-foreground">
