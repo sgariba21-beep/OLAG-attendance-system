@@ -236,7 +236,7 @@ Then **Create job**.
 2. **On the device,** before storing anything, it asks the sensor whether the slot already holds a fingerprint. This catches anything the records missed. If the slot is taken and you didn't approve an overwrite, it refuses: the screen shows `OCCUPIED` and the job fails with "Sensor slot already holds a fingerprint (not overwritten)". (One exception: a job resent after a restart, where the slot already holds that same student's finger, is simply reported as done.)
 3. **Ticking "Allow overwriting an occupied slot"** turns off **both** checks for that job. Only tick it when the dashboard says a slot is free but the device keeps refusing it, and you're sure the stored fingerprint isn't needed.
 
-**After an overwrite**, the student whose finger was replaced still shows as enrolled in that slot. Delete that finger from their record (**Students → Edit → Delete**). The device sees the slot isn't theirs any more, deletes nothing, and the dashboard clears their record.
+**After an overwrite**, the student whose finger was replaced shows that finger as not enrolled, as soon as the device confirms the new enrollment. Enroll them again in a free slot if they still need it.
 
 **Clear all** has no extra confirmation once you click **Create job**. It's meant for the start of the school year (after promotion) or for a replacement device. Afterwards every student of that device shows as not enrolled, and you must enroll a new master finger.
 
