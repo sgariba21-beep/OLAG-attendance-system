@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useMemo } from 'react'
-import { Fingerprint, Loader2, Users } from 'lucide-react'
+import { Fingerprint, Loader2, Upload, Users } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -16,6 +16,7 @@ import {
 import { cn } from '@/lib/utils'
 import type { UserRole } from '@/lib/supabase/dal'
 import { StudentDialog } from './student-dialog'
+import { ImportStudentsDialog } from './import-students-dialog'
 import { setStudentStatus } from '../_actions'
 import type { StudentWithDevice } from '../page'
 import type { Device } from '@/lib/types'
@@ -34,6 +35,9 @@ export function StudentsView({ students, devices, role }: Props) {
   const [editing, setEditing] = useState<StudentWithDevice | null>(null)
   const [togglingId, setTogglingId] = useState<string | null>(null)
   const [confirmTarget, setConfirmTarget] = useState<StudentWithDevice | null>(null)
+  const [importOpen, setImportOpen] = useState(false)
+  // Bumped on each open so the import dialog remounts at its column notice.
+  const [importKey, setImportKey] = useState(0)
 
   const [search, setSearch] = useState('')
   const [classFilter, setClassFilter] = useState('')
@@ -62,6 +66,16 @@ export function StudentsView({ students, devices, role }: Props) {
 
   function openAdd() { setEditing(null); setDialogOpen(true) }
   function openEdit(student: StudentWithDevice) { setEditing(student); setDialogOpen(true) }
+  function openImport() { setImportKey((k) => k + 1); setImportOpen(true) }
+
+  const headerActions = isTeacher ? undefined : (
+    <>
+      <Button variant="outline" onClick={openImport}>
+        <Upload /> Import
+      </Button>
+      <Button onClick={openAdd}>Add student</Button>
+    </>
+  )
 
   async function handleToggleStatus(student: StudentWithDevice) {
     setTogglingId(student.id)
@@ -76,7 +90,7 @@ export function StudentsView({ students, devices, role }: Props) {
       <PageHeader
         title="Students"
         subtitle={`${filtered.length} of ${students.length} student${students.length !== 1 ? 's' : ''}`}
-        actions={!isTeacher ? <Button onClick={openAdd}>Add student</Button> : undefined}
+        actions={headerActions}
       />
 
       {/* Filter bar */}
@@ -123,8 +137,8 @@ export function StudentsView({ students, devices, role }: Props) {
       {students.length === 0 ? (
         <EmptyState
           icon={Users}
-          message={isTeacher ? 'No students in your class.' : 'No students yet. Add one to get started.'}
-          action={!isTeacher ? <Button onClick={openAdd}>Add student</Button> : undefined}
+          message={isTeacher ? 'No students in your class.' : 'No students yet. Add one, or import a class list from Excel or CSV.'}
+          action={headerActions ? <div className="flex gap-2">{headerActions}</div> : undefined}
         />
       ) : filtered.length === 0 ? (
         <EmptyState
@@ -218,6 +232,16 @@ export function StudentsView({ students, devices, role }: Props) {
         devices={devices}
         canEnroll={role === 'super_admin'}
       />
+
+      {!isTeacher && (
+        <ImportStudentsDialog
+          key={importKey}
+          open={importOpen}
+          onOpenChange={setImportOpen}
+          devices={devices}
+          canEnroll={role === 'super_admin'}
+        />
+      )}
 
       <ConfirmDialog
         open={confirmTarget !== null}

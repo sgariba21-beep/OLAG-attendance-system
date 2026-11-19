@@ -8,11 +8,8 @@ export default async function StudentsPage() {
   const { role, assignedClass } = await requireRole('super_admin', 'admin', 'teacher')
   const supabase = createAdminClient()
 
-  const [studentsRes, devicesRes] = await Promise.all([
-    supabase
-      .from('students')
-      .select('id, sid, fullname, form, fin1, fin2, status, device_id, created_at, device:device_id(id, form, class)')
-      .order('fullname'),
+  const [allStudents, devicesRes] = await Promise.all([
+    fetchAllStudents(supabase),
     supabase
       .from('devices')
       .select('id, form, class')
@@ -21,7 +18,6 @@ export default async function StudentsPage() {
   ])
 
   const allDevices = (devicesRes.data ?? []) as Device[]
-  const allStudents = (studentsRes.data ?? []) as unknown as StudentWithDevice[]
 
   // Teachers only see students from their assigned class
   const visibleStudents = role === 'teacher'
@@ -45,6 +41,26 @@ export default async function StudentsPage() {
       />
     </>
   )
+}
+
+/**
+ * Every student, a page at a time: the API returns at most 1000 rows per
+ * request (max_rows), and a bulk import can take a school past that.
+ */
+async function fetchAllStudents(supabase: ReturnType<typeof createAdminClient>): Promise<StudentWithDevice[]> {
+  const PAGE = 1000
+  const all: StudentWithDevice[] = []
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await supabase
+      .from('students')
+      .select('id, sid, fullname, form, fin1, fin2, status, device_id, created_at, device:device_id(id, form, class)')
+      .order('fullname')
+      .order('id') // tie-break, so pages don't overlap or skip students with the same name
+      .range(from, from + PAGE - 1)
+    if (error || !data) return all
+    all.push(...(data as unknown as StudentWithDevice[]))
+    if (data.length < PAGE) return all
+  }
 }
 
 export type StudentWithDevice = {
