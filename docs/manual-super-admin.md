@@ -111,6 +111,33 @@ There's no button to edit or delete an attendance record. A genuine mistake has 
 
 **The School ID is stored on the device when the finger is enrolled**, and the device sends it with every scan. Make sure it's right before enrolling. If you change it afterwards, that student's scans are refused (`Not on roster`) until you re-enroll them.
 
+### Importing students from Excel or CSV
+
+Admins can do this too. To add a whole class list at once:
+
+1. **Import** (next to **Add student**).
+2. Read the column notice. The **first row** of your file must have these four column names:
+
+   | Column name | What goes in it | Example |
+   |---|---|---|
+   | Full name | The student's full name | Ama Mensah |
+   | School ID | Unique to each student | L186 |
+   | Form | Year level, as on the Devices page | 3 |
+   | Class | Class name, as on the Devices page | Science 1 |
+
+   Capital letters and spacing don't matter (`FULL NAME` works), and other columns are ignored. **Download a template (.csv)** gives you a file with the right columns. The notice also lists the classes that exist; Form and Class must match one of them (`3` and `Form 3` both work).
+3. Tick **The first row of my file has the column names…**. **Choose file** stays greyed out until you do.
+4. Pick an Excel (.xlsx) or CSV file, at most 2,000 students. Excel files: only the first sheet is read.
+5. If the column names are wrong, the file is refused, and you see which columns are missing and which ones the file has. Rename them, save, and **Choose another file**.
+6. Otherwise you see a check of every row, before anything is added:
+   - **ready to import**: these will be added;
+   - **rows with problems**: each with its row number and the reason (empty name, unknown class, a School ID used twice in the file…). These are skipped;
+   - **already in the system**: a student with that School ID exists. Skipped, never changed.
+7. **Import N students**. They're added together, all at once.
+8. Enroll their fingerprints: **Edit** on each student's row, then **+ Enroll Finger 1/2**. Until then they can't scan in and are marked absent each school day.
+
+To add the skipped rows, fix them in the same file and import it again: everyone already added is skipped, so nobody is added twice. Old `.xls` files aren't accepted; in Excel, **File → Save As → Excel Workbook (.xlsx)**. If School IDs start with 0, format the School ID column as **Text** in Excel before typing them, or Excel drops the 0 and the wrong ID is imported.
+
 ### Editing a student
 
 **Edit** on the student's row:
@@ -353,6 +380,7 @@ The setup page closes by itself after 5 minutes with nobody connected.
 | Start a new term | Academic → Add term (with dates) → Set active → add its holidays |
 | Add a holiday | Academic → Holidays → Add holiday |
 | New student | Students → Add student → enroll both fingers |
+| A whole class list | Students → Import → check the column names → choose the file → Import → enroll each student's fingers |
 | Student left | Students → Deactivate |
 | Student changed class | Delete fingers → change class → enroll on the new device |
 | Finger no longer reads | Students → Edit → Delete that finger → enroll it again |

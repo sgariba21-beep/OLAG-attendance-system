@@ -182,7 +182,7 @@ Additional accounts are created through the `/users` page in the dashboard.
 | Route | Access | Description |
 |---|---|---|
 | `/attendance` | All | Attendance records with date, term, student, class filters. Teachers see only their class and can filter by student. |
-| `/students` | All (teacher: read-only) | Student roster. Teachers see only their class with no edit controls. |
+| `/students` | All (teacher: read-only) | Student roster. Teachers see only their class with no edit controls. Admins and super admins can bulk-import students from .xlsx or .csv (columns `Full name`, `School ID`, `Form`, `Class`): the dialog shows the required column names before a file can be chosen, refuses a file without them, and previews every row (ready / problem / already exists) before one atomic insert. Existing School IDs are skipped, never changed. Parsing runs in the browser (`fflate` for .xlsx); the checks run again server-side (`lib/student-import.ts`, `students/_actions`). |
 | `/devices` | super_admin | ESP32 device registry — form and class per device. |
 | `/academic` | super_admin, admin | Academic terms (with dates) and school holidays. |
 | `/enrollment` | super_admin | Fingerprint enrollment job queue — register, delete, clearall commands sent to devices. Failed jobs show the reason in plain words; jobs the device never confirmed are re-sent (shown as "Retry N"). Enrolling into a slot that's already in use asks before overwriting. |

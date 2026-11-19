@@ -172,7 +172,7 @@ Use the **same class names in every form** (`Science 1` in Form 1, 2 and 3). Yea
 
 ### 4.5 Students
 
-**Students → Add student** for each one: full name, School ID and class. The School ID is what the device sends when the student scans, so **get it right before enrolling the fingerprint** (see the warning in 12.3).
+**Students → Add student** for each one: full name, School ID and class. Or add a whole class list at once with **Students → Import**, from an Excel (.xlsx) or CSV file whose first row has the columns **Full name**, **School ID**, **Form** and **Class**. The dialog shows the column names and checks every row before anything is added (details in the admin and super admin manuals). The School ID is what the device sends when the student scans, so **get it right before enrolling the fingerprint** (see the warning in 12.3).
 
 ### 4.6 Accounts
 
