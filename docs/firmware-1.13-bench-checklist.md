@@ -62,10 +62,12 @@ Fill in the Pass/Fail column as you go.
 |---|---|---|---|
 | 5.1 | Keep WiFi up but block the Supabase host (e.g. router firewall rule), then scan | Within ~1 min the idle screen says `No server` and the `N queued` banner shows; Serial shows WiFi re-associations every 60 s; after ~5 min the device reboots by itself | ☐ Pass ☐ Fail |
 | 5.2 | Remove the block | Queue drains, banner clears, `Online` | ☐ Pass ☐ Fail |
-| 5.3 | With the `firmware` Storage bucket empty, reboot | After a random 0–120 s delay, Serial: `OTA: No firmware published.` | ☐ Pass ☐ Fail |
+| 5.3 | With the `firmware` Storage bucket empty, reboot | About 10 s after `WiFi connected` (1.13.4+; a random 0–120 s on older builds), Serial: `OTA: No firmware published.` | ☐ Pass ☐ Fail |
 | 5.4 | Upload any build renamed `OLAG-v1.0.0.bin` (a **lower** version than the device's) to the bucket and reboot | Serial: `OTA: Current=1.13.2  Latest=1.0.0`, `OTA: No newer firmware available.`; nothing flashed. Delete the file afterwards | ☐ Pass ☐ Fail |
 | 5.5 | Bump `FIRMWARE_VERSION` to `1.13.3`, Export Compiled Binary, upload it as `OLAG-v1.13.3.bin` (see README → Releasing firmware) and reboot | `OTA UPDATE` with a rising %, `Rebooting...`, device comes back on `v1.13.3`. Serial `OTA: Binary size =` shows the file's real size, **not** `-1` | ☐ Pass ☐ Fail |
 | 5.6 | Flash a build with a wrong `DEVICE_SECRET` and reboot | Serial: `OTA: firmware-latest returned 401`; nothing downloaded | ☐ Pass ☐ Fail |
+| 5.7 | (1.13.4) With a newer build in the bucket, boot the device with the router off; turn the router on after a minute | No OTA lines while offline. About 10 s after the device reconnects: `OTA: Current=… Latest=…`, `OTA: waiting …ms before downloading` (under 30000), then `OTA UPDATE` | ☐ Pass ☐ Fail |
+| 5.8 | (1.13.4) Keep WiFi up but block the Supabase host (as in 5.1) and reboot; remove the block after a minute | `OTA: no answer; asking again in 300s or when back online`; once the queue drains (`Online`), the check runs again within ~10 s and gets an answer | ☐ Pass ☐ Fail |
 
 ## 6. OLED (1.10.0 – 1.13.1)
 

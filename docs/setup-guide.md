@@ -301,7 +301,7 @@ The full list, including enrollment edge cases, the server watchdog and over-the
 
 Devices on firmware **1.13.2 or later** update themselves. Older firmware needs one USB flash first.
 
-**How it works.** Each time a device starts, it waits a random 0–2 minutes, then asks the `firmware-latest` function whether a newer build exists. Builds live in the private Supabase Storage bucket `firmware`. If a newer one is there, the device downloads it, shows `OTA UPDATE` with a percentage, installs it and restarts. Scanning keeps working until the restart.
+**How it works.** Each time a device starts, it asks the `firmware-latest` function whether a newer build exists, about 10 seconds after it gets online. A device that starts without internet asks as soon as it connects (firmware 1.13.4 and later; older firmware waits for its next restart). Builds live in the private Supabase Storage bucket `firmware`. If a newer one is there, the device waits a random 0–30 seconds (so devices that came online together don't all download at once), downloads it, shows `OTA UPDATE` with a percentage, installs it and restarts. Scanning keeps working until the restart.
 
 **To release a new version:**
 
@@ -321,7 +321,7 @@ Devices on firmware **1.13.2 or later** update themselves. Older firmware needs 
 
 **Things to know**
 
-- Devices only check when they start. One that stays powered for weeks updates at its next restart (unplug and replug it).
+- Devices check once each time they start, not on a timer. One that stays powered for weeks updates at its next restart (unplug and replug it). If the check couldn't get an answer (internet down), the device asks again when it's back online, or every 5 minutes.
 - **Devices never go back to an older version.** Deleting a bad build doesn't undo anything; upload a fixed build with a higher number.
 - If an update fails, the device keeps its current firmware and tries again at the next start.
 - Builds contain the device secret. Never put them anywhere public, and never commit them (`build/` is gitignored).

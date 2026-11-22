@@ -293,11 +293,11 @@ Copy `firmware/ClassAttendance_Current_RTC/secrets.example.h` to `secrets.h` and
 
 ## Releasing firmware (OTA)
 
-Every build has `DEVICE_SECRET` compiled in, so builds are kept in a **private** Supabase Storage bucket, `firmware`, and never published anywhere public (and never committed). Firmware ≥ 1.13.2 checks for an update once per boot, after a random 0–120 s delay:
+Every build has `DEVICE_SECRET` compiled in, so builds are kept in a **private** Supabase Storage bucket, `firmware`, and never published anywhere public (and never committed). Firmware ≥ 1.13.2 checks for an update once per boot. From 1.13.4 the check runs from `loop()` once the device is online (WiFi up, server not known unreachable) for `OTA_SETTLE_MS` (10 s), so a device that boots offline checks as soon as it connects; 1.13.2–1.13.3 checked only if WiFi was up at boot, after a random 0–120 s delay:
 
 1. The device POSTs its `SYSTEM_TYPE` and version to `firmware-latest`, with its `x-device-secret`.
 2. The function finds the highest `OLAG-v<major>.<minor>.<patch>.bin` in the bucket and answers with its name and a signed download URL valid for 10 minutes. Files named any other way are ignored.
-3. If that version is strictly newer than its own, the device downloads it from Storage (same host, same certificates), shows `OTA UPDATE` with progress, flashes it and reboots. Scanning keeps working until the reboot.
+3. If that version is strictly newer than its own, the device waits a random 0–30 s (`OTA_DOWNLOAD_JITTER_MS`: devices that come online together, after a power cut or a router restart, don't all pull ~1.2 MB at once), then downloads it from Storage (same host, same certificates), shows `OTA UPDATE` with progress, flashes it and reboots. Scanning keeps working until the reboot.
 
 To release a build:
 
@@ -315,7 +315,7 @@ To release a build:
 
 Things to know:
 
-- **Devices check once per boot**, not on a timer. A device that stays powered for weeks takes a new build the next time it restarts (a power cut, or unplug/replug it).
+- **Devices check once per boot**, not on a timer. A device that stays powered for weeks takes a new build the next time it restarts (a power cut, or unplug/replug it). A check that got no answer (link or TLS failure, 5xx, 429) doesn't count: it is asked again on coming back online, or every 5 minutes (`OTA_RETRY_MS`). A 4xx such as 401 does count; asking again would get the same answer.
 - **Devices never downgrade.** Deleting a bad build doesn't roll anything back; upload a fixed build with a higher version instead. Deleting the newest file only stops devices that haven't updated yet from taking it.
 - **Firmware 1.13.1 and older** still look for updates on GitHub and can't reach them. Each of those devices needs one USB flash to 1.13.2; after that, updates arrive over the air.
 - **Changing `DEVICE_SECRET`** needs a USB flash of every device: a device with the old secret is refused by `firmware-latest` too.
@@ -334,7 +334,7 @@ Things to know:
 | 4. Apply migration `20261101120000_firmware_bucket`, then deploy edge function `firmware-latest` (`verify_jwt = false`) | ✅ Applied and deployed 2026-11-01 (cloud migration version `20261101164756`; `firmware-latest` v1). Bucket `firmware` is private, empty, no storage policies; the function answers 405 to GET and 401 to a missing or wrong secret. The authenticated path and the download are still unchecked — they need a build in the bucket, see [Releasing firmware](#releasing-firmware-ota) |
 | 5. Flash firmware 1.13.2 over USB — devices on 1.13.1 or older look for updates on GitHub and can't reach them, so this one goes by cable. Later releases go over the air ([Releasing firmware](#releasing-firmware-ota)) | ⏳ Pending — bench-test first ([checklist](docs/firmware-1.13-bench-checklist.md)); then do a first over-the-air release (a rebuilt `OLAG-v1.13.3.bin`) on that one device |
 | 6. Deploy edge function `update-enrollment-job` (`verify_jwt = false`): when a register completes, any other record on that device still naming the slot (a student whose finger was overwritten, or the same student's other finger) is cleared, so two records never claim one slot. Goes with the dashboard's slot autofill, which also stops counting a master whose slot a student's finger overwrote | ✅ Deployed 2026-11-17 (`update-enrollment-job` v3); answers 405/401 as before. Not yet exercised by a real overwrite |
-| 7. Release firmware 1.13.4 over the air: the setup portal gets a **Show/Hide** button on the WiFi password (1.13.3 was the OTA test build) | ⏳ Pending — build and upload `OLAG-v1.13.4.bin` ([Releasing firmware](#releasing-firmware-ota)); bench check 3.8 |
+| 7. Release firmware 1.13.4 over the air: the setup portal gets a **Show/Hide** button on the WiFi password; the OTA check runs once the device is online (a device that boots offline checks when it connects; an unanswered check is retried), with a 0–30 s wait before a download instead of 0–120 s before every check (1.13.3 was the OTA test build) | ⏳ Pending — build and upload `OLAG-v1.13.4.bin` ([Releasing firmware](#releasing-firmware-ota)); bench checks 3.8, 5.3, 5.7, 5.8. Devices on 1.13.3 take it with the old timing (0–120 s, and only if online at boot) |
 
 **How the dashboard deploys:** the Vercel project `olag-attendance` is connected to this repo. **Pushing to `main` deploys to production** (`olag-attendance.vercel.app`) automatically, with the production environment variables — seen on 2026-11-01, when merging the OTA work into `main` produced a production deployment within seconds. Pushing any other branch (`oled-and-reliability`, `OLAG-hardening`) only builds a **preview**. A deployment from another branch can still be promoted by hand: in Vercel, redeploy it to Production. So treat a push to `main` as a release: anything under `frontend/` goes live. (Changes to `backend/` and `firmware/` don't — those are deployed separately, see above.)
 
