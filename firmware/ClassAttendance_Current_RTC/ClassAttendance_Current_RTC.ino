@@ -27,7 +27,7 @@ String CLASS_ID   = "";
 String CLASS_NAME = "";
 
 /* ========= OTA CONFIG ========= */
-#define FIRMWARE_VERSION     "1.13.3"        // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash. 1.6.0: deleting one finger deletes THAT finger's slot. 1.7.0: won't enroll over an occupied sensor slot unless approved. 1.8.0: server-reachability + heap watchdog. 1.9.0: OTA never downgrades; boot check jittered. 1.10.0: OLED -- boot splash + idle clock screen. 1.11.0: OLED scan cards with the server's verdict. 1.12.0: OLED enrollment, master-confirm and setup-portal screens. 1.13.0: OLED status screens -- offline banner, OTA progress, NO SENSOR / AUTH FAIL / NO CLASS. 1.13.1: portal can't hang on a lock held by a suspended task. 1.13.2: OTA from the private Supabase `firmware` bucket via firmware-latest (GitHub releases of the private repo were unreachable); certs.h trusts Google's roots, not just the WE1 intermediate)
+#define FIRMWARE_VERSION     "1.13.4"        // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash. 1.6.0: deleting one finger deletes THAT finger's slot. 1.7.0: won't enroll over an occupied sensor slot unless approved. 1.8.0: server-reachability + heap watchdog. 1.9.0: OTA never downgrades; boot check jittered. 1.10.0: OLED -- boot splash + idle clock screen. 1.11.0: OLED scan cards with the server's verdict. 1.12.0: OLED enrollment, master-confirm and setup-portal screens. 1.13.0: OLED status screens -- offline banner, OTA progress, NO SENSOR / AUTH FAIL / NO CLASS. 1.13.1: portal can't hang on a lock held by a suspended task. 1.13.2: OTA from the private Supabase `firmware` bucket via firmware-latest (GitHub releases of the private repo were unreachable); certs.h trusts Google's roots, not just the WE1 intermediate. 1.13.3: OTA test build, no code change. 1.13.4: setup portal has a Show/Hide button on the WiFi password)
 #define FIRMWARE_LATEST_URL  "https://tvlbcknirasvtwkikkpf.supabase.co/functions/v1/firmware-latest"
 /* ============================== */
 
@@ -410,6 +410,11 @@ const char PORTAL_HTML[] PROGMEM = R"rawliteral(
   button:hover{background:#0D47A1;}
   #msg{margin-top:14px;font-size:14px;color:#333;}
   .lbl{font-size:13px;font-weight:bold;color:#555;}
+  .pw{position:relative;margin:8px 0 16px 0;}
+  .pw input{margin:0;padding-right:72px;}
+  .pw button{position:absolute;top:4px;bottom:4px;right:4px;width:auto;padding:0 12px;
+             background:#E3F2FD;color:#1565C0;font-size:13px;font-weight:bold;border-radius:4px;}
+  .pw button:hover{background:#BBDEFB;}
 </style></head>
 <body><div class="card">
 <h2>&#128246; WiFi Setup</h2>
@@ -417,7 +422,11 @@ const char PORTAL_HTML[] PROGMEM = R"rawliteral(
 <div class="lbl">WiFi Name (SSID)</div>
 <input type="text" id="ssid" placeholder="e.g. GHS-Staff" autocomplete="off"/>
 <div class="lbl">Password</div>
-<input type="password" id="pass" placeholder="WiFi password"/>
+<div class="pw">
+<input type="password" id="pass" placeholder="WiFi password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"/>
+<button type="button" id="passtog" aria-label="Show password" aria-pressed="false"
+  onmousedown="event.preventDefault()" onclick="togglePass()">Show</button>
+</div>
 <div class="lbl">Class ID <span id="cidnote" style="color:#888;font-weight:normal;">(optional if already set)</span></div>
 <input type="text" id="cid" placeholder="e.g. 2-SCI-2"/>
 <div class="lbl">Class Name <span style="color:#888;font-weight:normal;">(optional if already set)</span></div>
@@ -437,6 +446,18 @@ fetch('/identity').then(r=>r.json()).then(function(d){
 <div id="msg"></div>
 </div>
 <script>
+function togglePass(){
+  var i=document.getElementById('pass'),b=document.getElementById('passtog');
+  var show=(i.type==='password');
+  i.type=show?'text':'password';
+  b.innerText=show?'Hide':'Show';
+  b.setAttribute('aria-label',show?'Hide password':'Show password');
+  b.setAttribute('aria-pressed',show?'true':'false');
+  // Keep typing where you left off: focus back in the field, caret at the end.
+  i.focus();
+  var n=i.value.length;
+  try{i.setSelectionRange(n,n);}catch(e){}
+}
 function save(){
   var s=document.getElementById('ssid').value.trim();
   var p=document.getElementById('pass').value;
