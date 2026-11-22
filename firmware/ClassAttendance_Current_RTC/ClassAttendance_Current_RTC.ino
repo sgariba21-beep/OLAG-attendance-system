@@ -27,8 +27,11 @@ String CLASS_ID   = "";
 String CLASS_NAME = "";
 
 /* ========= OTA CONFIG ========= */
-#define FIRMWARE_VERSION     "1.13.4"        // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash. 1.6.0: deleting one finger deletes THAT finger's slot. 1.7.0: won't enroll over an occupied sensor slot unless approved. 1.8.0: server-reachability + heap watchdog. 1.9.0: OTA never downgrades; boot check jittered. 1.10.0: OLED -- boot splash + idle clock screen. 1.11.0: OLED scan cards with the server's verdict. 1.12.0: OLED enrollment, master-confirm and setup-portal screens. 1.13.0: OLED status screens -- offline banner, OTA progress, NO SENSOR / AUTH FAIL / NO CLASS. 1.13.1: portal can't hang on a lock held by a suspended task. 1.13.2: OTA from the private Supabase `firmware` bucket via firmware-latest (GitHub releases of the private repo were unreachable); certs.h trusts Google's roots, not just the WE1 intermediate. 1.13.3: OTA test build, no code change. 1.13.4: setup portal has a Show/Hide button on the WiFi password)
+#define FIRMWARE_VERSION     "1.13.4"        // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash. 1.6.0: deleting one finger deletes THAT finger's slot. 1.7.0: won't enroll over an occupied sensor slot unless approved. 1.8.0: server-reachability + heap watchdog. 1.9.0: OTA never downgrades; boot check jittered. 1.10.0: OLED -- boot splash + idle clock screen. 1.11.0: OLED scan cards with the server's verdict. 1.12.0: OLED enrollment, master-confirm and setup-portal screens. 1.13.0: OLED status screens -- offline banner, OTA progress, NO SENSOR / AUTH FAIL / NO CLASS. 1.13.1: portal can't hang on a lock held by a suspended task. 1.13.2: OTA from the private Supabase `firmware` bucket via firmware-latest (GitHub releases of the private repo were unreachable); certs.h trusts Google's roots, not just the WE1 intermediate. 1.13.3: OTA test build, no code change. 1.13.4: setup portal has a Show/Hide button on the WiFi password; the OTA check runs once the device is online, so one that boots offline checks when it connects, and an unanswered check is retried; the random wait is 0-30 s before a download instead of 0-120 s before every check)
 #define FIRMWARE_LATEST_URL  "https://tvlbcknirasvtwkikkpf.supabase.co/functions/v1/firmware-latest"
+#define OTA_SETTLE_MS          10000UL              // online this long before the check: lets the reconnect flush and enrollment poll take their TLS sessions first
+#define OTA_RETRY_MS           (5UL * 60UL * 1000UL) // a check that got no answer is retried this often while online (and at once on coming back online)
+#define OTA_DOWNLOAD_JITTER_MS 30000UL              // a new build: wait a random 0-30 s before downloading it, so devices that came online together don't all pull it at once
 /* ============================== */
 
 /* Fingerprint UART pins (change to your wiring) */
@@ -1957,8 +1960,14 @@ bool otaIsNewer(const String &latest, const String &current) {
   return lp > cp;
 }
 
-void checkAndApplyOTA() {
-  if (WiFi.status() != WL_CONNECTED) return;
+/* Asks firmware-latest for a newer build and, if there is one, flashes it
+   and reboots. Returns true when the question is settled for this boot (the
+   server answered, whatever happened next), false when it got no answer
+   (link or TLS failure, 5xx, 429, WiFi gone) and should be asked again --
+   see loop(). A failed download is settled: the device keeps its firmware
+   and tries again on its next boot, as before. */
+bool checkAndApplyOTA() {
+  if (WiFi.status() != WL_CONNECTED) return false;
 
   Serial.println("OTA: Checking for update...");
   String binUrl = "";
@@ -1980,21 +1989,23 @@ void checkAndApplyOTA() {
     String body;
     if (!postJSONToUrl(reqBody, FIRMWARE_LATEST_URL, code, body)) {
       Serial.printf("OTA: firmware-latest returned %d\n", code);
-      return;
+      // Any other 4xx (401: this build's DEVICE_SECRET is wrong) will get
+      // the same answer again; asking again only helps when there wasn't one.
+      return code > 0 && code < 500 && code != 429;
     }
 
     JsonDocument doc;
     DeserializationError err = deserializeJson(doc, body);
-    if (err) { Serial.printf("OTA: JSON parse failed: %s\n", err.c_str()); return; }
+    if (err) { Serial.printf("OTA: JSON parse failed: %s\n", err.c_str()); return true; }
 
     String latestTag = doc["tag_name"] | "";
-    if (latestTag.length() == 0) { Serial.println("OTA: No firmware published."); return; }
+    if (latestTag.length() == 0) { Serial.println("OTA: No firmware published."); return true; }
 
     // Check this release belongs to this variant
     String expectedPrefix = String(SYSTEM_TYPE) + "-v";
     if (!latestTag.startsWith(expectedPrefix)) {
       Serial.printf("OTA: Release tag '%s' is not for this variant. Skipping.\n", latestTag.c_str());
-      return;
+      return true;
     }
 
     // Strip prefix to get bare version e.g. "1.1.6"
@@ -2006,19 +2017,32 @@ void checkAndApplyOTA() {
     // merely differed).
     if (!otaIsNewer(latestVersion, FIRMWARE_VERSION)) {
       Serial.println("OTA: No newer firmware available.");
-      return;
+      return true;
     }
 
     binUrl = doc["url"] | "";
     // body and doc destroyed here as scope exits
   }
 
-  if (binUrl.length() == 0) { Serial.println("OTA: No download URL in response"); return; }
+  if (binUrl.length() == 0) { Serial.println("OTA: No download URL in response"); return true; }
+
+  // A newer build is up. After a school-wide power cut, or the router coming
+  // back, every device asks at the same moment; a random wait spreads their
+  // downloads (~1.2 MB each) over the school's connection. Scanning carries
+  // on meanwhile, and the signed URL stays valid for 10 minutes.
+  uint32_t jitterMs = esp_random() % OTA_DOWNLOAD_JITTER_MS;
+  Serial.printf("OTA: waiting %ums before downloading\n", (unsigned)jitterMs);
+  delay(jitterMs);
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("OTA: WiFi dropped before the download; will ask again");
+    return false;
+  }
+
   Serial.printf("OTA: Downloading from %s\n", binUrl.c_str());
   Serial.printf("OTA: Free heap before download: %u bytes\n", esp_get_free_heap_size());
 
   otaInProgress = true;
-  // checkAndApplyOTA() runs from setup() (loopTask), a different task from
+  // checkAndApplyOTA() runs from loop() (loopTask), a different task from
   // FingerprintTask, so it posts to the mailbox and FingerprintTask -- whose
   // render loop keeps running during OTA -- draws it.
   postDisplayState(TIER_TAKEOVER, 0, "OTA UPDATE", "Starting...", "Do not unplug");
@@ -2059,7 +2083,7 @@ void checkAndApplyOTA() {
       Serial.printf("OTA: Failed to begin binary download. Free heap: %u\n", esp_get_free_heap_size());
       otaInProgress = false;
       clearDisplayState(TIER_TAKEOVER);
-      return;
+      return true;
     }
     int binCode = binHttp.GET();
     if (binCode != HTTP_CODE_OK) {
@@ -2067,7 +2091,7 @@ void checkAndApplyOTA() {
       binHttp.end();
       otaInProgress = false;
       clearDisplayState(TIER_TAKEOVER);
-      return;
+      return true;
     }
 
     int contentLen = binHttp.getSize();
@@ -2078,7 +2102,7 @@ void checkAndApplyOTA() {
       binHttp.end();
       otaInProgress = false;
       clearDisplayState(TIER_TAKEOVER);
-      return;
+      return true;
     }
 
     // Progress on screen through Update's own hook, alongside the untouched
@@ -2116,6 +2140,7 @@ void checkAndApplyOTA() {
 
   otaInProgress = false;
   clearDisplayState(TIER_TAKEOVER);
+  return true;
 }
 /* =================== End OTA =================== */
 
@@ -2688,22 +2713,44 @@ void setup() {
     while (1) delay(1000);
   }
 
-  Serial.println("Tasks created; main loop will idle");
-
-  // OTA check: runs after sensor and tasks are ready so LED feedback works.
-  // Random 0-120 s delay first: after a school-wide power cut every device
-  // boots at once, and when a new build is up they would all pull it
-  // (~1.2 MB each) over the school's one connection together. Scanning works
-  // throughout (the tasks are already running).
-  if (WiFi.status() == WL_CONNECTED) {
-    uint32_t jitterMs = esp_random() % 120000UL;
-    Serial.printf("OTA: boot jitter %ums\n", jitterMs);
-    delay(jitterMs);
-    checkAndApplyOTA();
-  }
+  Serial.println("Tasks created; main loop runs the OTA check");
 }
 
+/* OTA: one check per boot, made as soon as the device is online -- online
+   meaning WiFi up and the server not known to be unreachable. A device that
+   boots offline (WiFi down, the router still starting after a power cut)
+   checks once it gets through instead of waiting for its next boot. Each
+   spell online waits OTA_SETTLE_MS first, so the check doesn't pile a third
+   TLS session onto the reconnect flush and the enrollment poll. A check that
+   got no answer is retried every OTA_RETRY_MS while online, and at once on
+   coming back online. Runs on loopTask, not NetworkTask, so scans keep
+   flowing while a build downloads; the sensor and tasks are already up, so
+   the OTA screen and LED work. */
 void loop() {
+  static bool          otaSettled  = false;  // firmware-latest answered this boot
+  static bool          wasOnline   = false;
+  static unsigned long onlineSince = 0;
+  static bool          triedOnline = false;  // asked during this spell online
+  static unsigned long lastTryMs   = 0;
+
+  if (!otaSettled) {
+    bool reachable = true; int fails = 0; unsigned long lastOk = 0;
+    getNetHealth(reachable, fails, lastOk);
+    const bool online = (WiFi.status() == WL_CONNECTED) && reachable;
+    const unsigned long now = millis();
+    if (online && !wasOnline) { onlineSince = now; triedOnline = false; }
+    wasOnline = online;
+
+    if (online && now - onlineSince >= OTA_SETTLE_MS &&
+        (!triedOnline || now - lastTryMs >= OTA_RETRY_MS)) {
+      triedOnline = true;
+      lastTryMs = now;
+      otaSettled = checkAndApplyOTA();
+      if (!otaSettled) {
+        Serial.printf("OTA: no answer; asking again in %lus or when back online\n", OTA_RETRY_MS / 1000UL);
+      }
+    }
+  }
   delay(1000);
 }
 
