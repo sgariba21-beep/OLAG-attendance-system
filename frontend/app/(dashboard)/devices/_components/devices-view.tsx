@@ -4,11 +4,10 @@ import { useState } from 'react'
 import { Cpu, Pencil, Trash2 } from 'lucide-react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { EmptyState } from '@/components/ui/empty-state'
 import { PageHeader } from '@/components/ui/page-header'
 import { DeviceDialog } from './device-dialog'
-import { deleteDevice } from '../_actions'
+import { DeleteDeviceDialog } from './delete-device-dialog'
 import type { Device } from '@/lib/types'
 
 type Props = { devices: Device[] }
@@ -16,26 +15,12 @@ type Props = { devices: Device[] }
 export function DevicesView({ devices }: Props) {
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editing, setEditing] = useState<Device | null>(null)
-  const [confirmTarget, setConfirmTarget] = useState<Device | null>(null)
-  const [deleting, setDeleting] = useState(false)
-  const [deleteError, setDeleteError] = useState<{ id: string; message: string } | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<Device | null>(null)
+  const [deletedMessage, setDeletedMessage] = useState<string | null>(null)
 
   function openAdd() { setEditing(null); setDialogOpen(true) }
   function openEdit(device: Device) { setEditing(device); setDialogOpen(true) }
-
-  async function handleDelete() {
-    if (!confirmTarget) return
-    setDeleting(true)
-    setDeleteError(null)
-    const result = await deleteDevice(confirmTarget.id)
-    setDeleting(false)
-    if (result.error) {
-      setDeleteError({ id: confirmTarget.id, message: result.error })
-      setConfirmTarget(null)
-      return
-    }
-    setConfirmTarget(null)
-  }
+  function openDelete(device: Device) { setDeletedMessage(null); setDeleteTarget(device) }
 
   const grouped = Object.entries(
     devices.reduce((acc, d) => {
@@ -52,6 +37,12 @@ export function DevicesView({ devices }: Props) {
         subtitle={`${devices.length} device${devices.length !== 1 ? 's' : ''}`}
         actions={<Button onClick={openAdd}>Add device</Button>}
       />
+
+      {deletedMessage && (
+        <Alert variant="success">
+          <AlertDescription>{deletedMessage}</AlertDescription>
+        </Alert>
+      )}
 
       {devices.length === 0 ? (
         <EmptyState
@@ -87,7 +78,7 @@ export function DevicesView({ devices }: Props) {
                           <Pencil className="h-3.5 w-3.5" />
                         </button>
                         <button
-                          onClick={() => setConfirmTarget(d)}
+                          onClick={() => openDelete(d)}
                           title="Delete"
                           className="text-muted-foreground hover:text-destructive transition-colors p-0.5"
                         >
@@ -99,26 +90,19 @@ export function DevicesView({ devices }: Props) {
               </div>
             </div>
           ))}
-
-          {deleteError && (
-            <Alert variant="error">
-              <AlertDescription>{deleteError.message}</AlertDescription>
-            </Alert>
-          )}
         </div>
       )}
 
       <DeviceDialog open={dialogOpen} onOpenChange={setDialogOpen} device={editing} />
 
-      <ConfirmDialog
-        open={confirmTarget !== null}
-        onOpenChange={(v) => { if (!v) setConfirmTarget(null) }}
-        title="Delete device?"
-        description={confirmTarget ? `This will permanently delete the ${confirmTarget.form} ${confirmTarget.class} device. Students assigned to it will lose their class assignment.` : ''}
-        confirmLabel="Delete device"
-        loading={deleting}
-        onConfirm={handleDelete}
-      />
+      {deleteTarget && (
+        <DeleteDeviceDialog
+          key={deleteTarget.id}
+          device={deleteTarget}
+          onClose={() => setDeleteTarget(null)}
+          onDeleted={(message) => { setDeleteTarget(null); setDeletedMessage(message) }}
+        />
+      )}
     </div>
   )
 }
