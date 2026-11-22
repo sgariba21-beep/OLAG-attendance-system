@@ -165,7 +165,12 @@ One entry per classroom device, grouped by form.
 
 - **Add device:** enter the **Form** (for example `2`) and **Class name** (for example `Science 1`). The dialog shows **Displays as: 2 Science 1**. That exact text is what you type into the device's setup page as its class name.
 - **Edit** (pencil) changes the form or class name.
-- **Delete** (bin) only works when no students or attendance records belong to the device.
+- **Delete** (bin) first checks what belongs to the device.
+  - **Nothing linked:** one ordinary confirmation.
+  - **Students, attendance or enrollment jobs linked:** the dialog lists how many of each would go with it. **Delete with linked data…** then asks a second time: type the device's name (for example `2 Science 1`) and press **Delete everything**. This permanently deletes the device, its students, all of those students' attendance and enrollment jobs, and the device's enrollment jobs. It can't be undone.
+  - Attendance taken on the device by students who have since **moved to another class** (promotion) is kept; those records just show no class.
+  - To keep a class's students and their history, move them to another class on the **Students** page before deleting the device.
+  - Fingerprints stay on the physical device's sensor. If it will be reused, send it a **Clear all** from **Enrollment** before deleting it.
 
 **Renaming a device has knock-on effects.** The physical device and teachers' accounts both refer to the class by name. After a rename:
 

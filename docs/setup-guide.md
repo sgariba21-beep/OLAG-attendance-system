@@ -226,7 +226,7 @@ Print-ready files are in `hardware/CAD files/` (base, lid, and an outer shell fo
 1. On first boot the device has no Wi-Fi settings, so it opens its own setup network. The display shows the network name and address.
 2. On a phone, join the Wi-Fi network **`Attendance-Setup`** (password `setup1234`) and open **`192.168.4.1`** in the browser.
 3. Fill in the form:
-   - **Wi-Fi name and password** of the school network. The ESP32 only works with **2.4 GHz** networks.
+   - **Wi-Fi name and password** of the school network. The ESP32 only works with **2.4 GHz** networks. **Show** next to the password reveals what you've typed (firmware 1.13.4 and later); passwords are case-sensitive.
    - **Class ID**: any short label for your own reference, for example `2-SCI-1`.
    - **Class name**: **exactly** the "Displays as" text from the Devices page, for example `2 Science 1`. Same spelling, same spaces, same capitals.
 4. Save. The device restarts and joins the school Wi-Fi.

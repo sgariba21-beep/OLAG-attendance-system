@@ -40,6 +40,7 @@ Fill in the Pass/Fail column as you go.
 | 3.5 | Scan master, then scan a student within 8 s | Confirmation cancels; the student's scan is processed normally | ☐ Pass ☐ Fail |
 | 3.6 | Open the portal, connect nothing for 5 minutes | Device restarts into normal operation by itself | ☐ Pass ☐ Fail |
 | 3.7 | Open the portal, connect a phone, load `/log` | Scan log streams; the page responds quickly (not once per second) | ☐ Pass ☐ Fail |
+| 3.8 | (1.13.4) On the setup page, type a password, tap **Show**, keep typing, tap **Hide** | Password appears as typed (no auto-capital or autocorrect), the keyboard stays up and new characters go on the end; **Hide** masks it again | ☐ Pass ☐ Fail |
 
 ## 4. Enrollment (1.5.0 – 1.7.0, dashboard)
 
