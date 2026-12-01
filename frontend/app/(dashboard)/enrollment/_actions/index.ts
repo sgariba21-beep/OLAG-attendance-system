@@ -90,6 +90,16 @@ async function slotHolder(supabase: SupabaseAdmin, deviceId: string, fid: number
 const MAX_FID = 127
 
 /**
+ * A sensor slot as the firmware numbers them: a whole number 1..MAX_FID.
+ * Server action arguments come from the browser and TypeScript's `number` is
+ * not checked at runtime, so anything else (a string carrying PostgREST filter
+ * syntax into slotHolder's .or() strings, a fraction, 0) is refused here.
+ */
+function isSensorSlot(fid: unknown): fid is number {
+  return typeof fid === 'number' && Number.isInteger(fid) && fid >= 1 && fid <= MAX_FID
+}
+
+/**
  * Every sensor slot on a device that something holds or is about to: a
  * student's finger (inactive students too -- their templates are still on the
  * sensor), a master (same job-history rule as slotHolder), or a register job
@@ -155,6 +165,11 @@ export async function getFreeSlots(deviceId: string, count = 1): Promise<number[
 export async function createEnrollmentJob(data: JobFormData): Promise<JobResult> {
   await requireRole('super_admin')
   const supabase = createAdminClient()
+
+  if ((data.command === 'register' || data.command === 'register-master' || data.command === 'delete-master') &&
+      !isSensorSlot(data.fid)) {
+    return { error: `Sensor slot must be a whole number from 1 to ${MAX_FID}.` }
+  }
 
   const row: Record<string, unknown> = {
     device_id: data.device_id,

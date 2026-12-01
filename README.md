@@ -161,6 +161,7 @@ Authentication uses Supabase Auth. Role-based access is enforced via the `profil
 - `verifySession()` is `cache()`-wrapped — multiple calls per render cycle hit the DB once.
 - `requireRole()` calls `verifySession()` and redirects to `/unauthorized` if the role doesn't match.
 - Every page and every server action calls `requireRole()` at the top.
+- Route handlers under `app/api` can't redirect, so the two live-update streams call `requireApiRole()` (`frontend/lib/supabase/api-auth.ts`) instead: 401 when signed out, 403 without a profile row or with the wrong role. `/api/enrollment-stream` is super_admin only; `/api/realtime-stream` needs any dashboard role.
 - The dashboard layout calls `verifySession()` and passes `role` to the sidebar and mobile nav, which filter their nav items accordingly.
 - Teachers have an `assigned_class` (e.g. `"Form 3 Science 1"`) stored in `profiles`. Attendance and student data is filtered server-side to that class before rendering.
 
@@ -250,6 +251,7 @@ OLAG-attendance-system/
     ├── lib/
     │   └── supabase/
     │       ├── dal.ts                           ← verifySession, requireRole, UserRole
+    │       ├── api-auth.ts                      ← requireApiRole (route handlers)
     │       └── server.ts                        ← createAuthClient, createAdminClient
     └── components/
         ├── sidebar.tsx                          ← desktop nav, role-filtered

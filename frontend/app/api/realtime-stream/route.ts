@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server'
-import { createAdminClient, createAuthClient } from '@/lib/supabase/server'
+import { createAdminClient } from '@/lib/supabase/server'
+import { requireApiRole } from '@/lib/supabase/api-auth'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -7,9 +8,10 @@ export const dynamic = 'force-dynamic'
 const WATCHED_TABLES = ['students', 'devices', 'academic', 'attendance'] as const
 
 export async function GET(request: NextRequest) {
-  const authClient = await createAuthClient()
-  const { data: { user } } = await authClient.auth.getUser()
-  if (!user) return new Response('Unauthorized', { status: 401 })
+  // Only table names go out, but still require a dashboard account (a
+  // profiles row), the same as every page.
+  const auth = await requireApiRole('super_admin', 'admin', 'teacher')
+  if (!auth.ok) return auth.response
 
   const encoder = new TextEncoder()
   let closed = false

@@ -1,14 +1,16 @@
 import { NextRequest } from 'next/server'
-import { createAdminClient, createAuthClient } from '@/lib/supabase/server'
+import { createAdminClient } from '@/lib/supabase/server'
+import { requireApiRole } from '@/lib/supabase/api-auth'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
 export async function GET(request: NextRequest) {
-  const authClient = await createAuthClient()
-  const { data: { user } } = await authClient.auth.getUser()
-
-  if (!user) return new Response('Unauthorized', { status: 401 })
+  // Every enrollment_jobs change goes out in full (student/job ids, sensor
+  // slots, master names), so only the role that runs the /enrollment page
+  // gets it -- not just anyone who is signed in.
+  const auth = await requireApiRole('super_admin')
+  if (!auth.ok) return auth.response
 
   const encoder = new TextEncoder()
   let closed = false
