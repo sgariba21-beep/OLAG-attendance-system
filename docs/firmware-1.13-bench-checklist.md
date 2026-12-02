@@ -76,11 +76,11 @@ Fill in the Pass/Fail column as you go. Firmware 1.14.0 (each device's own key, 
 | 6.1 | Power on | Clean screen (no noise) → `v1.13.2` + class name → idle clock | ☐ Pass ☐ Fail |
 | 6.2 | Idle screen | Correct local time (Ghana = UTC), class name, `Online` | ☐ Pass ☐ Fail |
 | 6.3 | Leave untouched for 2 minutes, then touch the sensor | Panel turns off; any finger turns it back on | ☐ Pass ☐ Fail |
-| 6.4 | Scan a student online | `SCANNED` + first name in the same instant as the green LED, then `PRESENT` within ~1–2 s | ☐ Pass ☐ Fail |
+| 6.4 | Scan a student online | `CHECKING` + first name in the same instant as the green LED, staying up until `PRESENT` replaces it (~1–2 s); `PRESENT` then stays ~3 s (1.14.0) | ☐ Pass ☐ Fail |
 | 6.5 | Scan on a Saturday / a holiday (or temporarily add today as a holiday) | `NOT LOGGED` + `Weekend` / `Holiday` | ☐ Pass ☐ Fail |
 | 6.6 | Scan the same student again within 60 s | `COOLDOWN` + name + seconds left, counting down on repeat scans | ☐ Pass ☐ Fail |
 | 6.7 | Scan an unenrolled finger | `NO MATCH` | ☐ Pass ☐ Fail |
-| 6.8 | Offline scan | `SAVED` + name + `Offline` (never `SCANNED`) | ☐ Pass ☐ Fail |
+| 6.8 | Offline scan | `SAVED` + name + `Offline` (never `CHECKING`) | ☐ Pass ☐ Fail |
 | 6.9 | Queue a backlog offline, reconnect, watch the screen | The flushed backlog does **not** flash old `PRESENT` cards | ☐ Pass ☐ Fail |
 | 6.10 | Give a student a name with an accent or curly apostrophe (e.g. `Akosua O’Neil`, `Adèle`) and scan | Rendered as plain ASCII (`O'Neil`, `Adele`), no garbage characters | ☐ Pass ☐ Fail |
 | 6.11 | Give the device a key the server doesn't accept (see 5.6) | `AUTH FAIL` screen; scans still queue and go through once the right key is entered (`SETKEY`; on 1.13.x, a reflash) | ☐ Pass ☐ Fail |
@@ -106,3 +106,5 @@ Needs the backend from README rollout step 8 and the Devices page key button (st
 | 7.9 | Scan a finger whose student is now on **another** device (e.g. promoted, finger still on this sensor) | `NOT LOGGED` + `Wrong device`; later scans of other students still go through (queue not stuck) | ☐ Pass ☐ Fail |
 | 7.10 | Upload a higher test build (e.g. `OLAG-v1.14.1.bin`) and power-cycle | Updates over the air using its key; after the reboot `KEYINFO` shows the same fingerprint | ☐ Pass ☐ Fail |
 | 7.11 | `CLEARKEY` | `Key removed…`; `NO KEY` again; Devices page still shows the key until **Remove key…** | ☐ Pass ☐ Fail |
+| 7.12 | Scan with the server slowed or blocked (e.g. Wi-Fi up, internet unplugged at the router) | `CHECKING` stays up ~4 s, then `SAVED` + `Sends later` for ~2 s; the scan goes through once the internet is back |
+| 7.13 | Scan a student who will be refused (e.g. **Wrong device**, or on a holiday) | `CHECKING`, then `NOT LOGGED` + reason stays ~4 s |

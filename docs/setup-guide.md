@@ -273,7 +273,7 @@ Test every new device on the bench before it goes into a classroom, with the Ser
 
 | Check | Expected |
 |---|---|
-| Scan an enrolled student | `SCANNED` + name, then `PRESENT` within a second or two; the row appears on the Attendance page |
+| Scan an enrolled student | `CHECKING` + name, then `PRESENT` within a second or two; the row appears on the Attendance page |
 | Scan again within 60 seconds | `COOLDOWN` with the seconds left |
 | Scan an unenrolled finger | `NO MATCH` |
 | Switch the router off, scan, switch it back on | `SAVED` while offline; the scan appears on the dashboard about 30 seconds after the connection returns |
@@ -402,7 +402,8 @@ Once a week or so:
 | `Offline` | No Wi-Fi | Scans are saved. Check the router and the signal. |
 | `No server` | Wi-Fi is up but the server can't be reached | Scans are saved. Check the school's internet. The device restarts itself after about 5 minutes of this. |
 | `N queued` / `(M lost)` | Scans waiting to be sent / scans thrown away | Queued scans go out when the connection returns. The device keeps up to 1,000 scans for up to 7 days; anything older or beyond that is lost. Lost scans can't be recovered, and the dashboard has no way to edit attendance, so a correction means editing the `attendance` table in Supabase. |
-| `SCANNED` → `PRESENT` | Recorded | — |
+| `CHECKING` → `PRESENT` | Recorded | — |
+| `SAVED` + `Sends later` | No answer from the server within 4 seconds | Nothing; it's sent automatically. Often means slow Wi-Fi. |
 | `SAVED` | Recorded on the device while offline | Sent later automatically. |
 | `NOT LOGGED` + `Weekend` / `Holiday` / `Before term` / `After term` | The server ignored it on purpose | Expected. If it's wrong, fix the holiday list or the active term's dates. |
 | `NOT LOGGED` + `Not on roster` | The server doesn't know this School ID, or the student is inactive | Check the student is active and their School ID hasn't changed since enrollment (12.3). |

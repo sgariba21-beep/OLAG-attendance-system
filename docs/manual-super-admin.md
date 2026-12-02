@@ -343,7 +343,8 @@ The student places a finger on the sensor once when they arrive.
 
 | Screen | Meaning |
 |---|---|
-| `SCANNED` + name, then `PRESENT` | Recorded |
+| `CHECKING` + name, then `PRESENT` | Recorded |
+| `SAVED` + `Sends later` | The server didn't answer within 4 seconds; the scan is saved and sent automatically |
 | `SAVED` | Recorded on the device while offline; sent automatically later |
 | `COOLDOWN` | Already scanned in the last 60 seconds; the first scan counted |
 | `NO MATCH` | That finger isn't enrolled on this device |

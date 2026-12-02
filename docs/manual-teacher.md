@@ -92,7 +92,8 @@ Students place a finger on the sensor **once** when they arrive. The screen show
 
 | Screen | Meaning | What to do |
 |---|---|---|
-| `SCANNED` + name, then `PRESENT` | Recorded | Nothing |
+| `CHECKING` + name, then `PRESENT` | Recorded | Nothing |
+| `SAVED` + `Sends later` | The internet was slow; the scan is saved and sent shortly | Nothing |
 | `SAVED` | Recorded on the device while it's offline; sent automatically later | Nothing |
 | `COOLDOWN` | Already scanned in the last minute; the first scan counted | Nothing |
 | `NO MATCH` | That finger isn't enrolled on this device | Try the other enrolled finger. Make sure the student is at their own class device. If it keeps happening, tell an admin. |

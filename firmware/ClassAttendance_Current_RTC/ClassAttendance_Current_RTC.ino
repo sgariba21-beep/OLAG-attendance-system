@@ -229,7 +229,16 @@ volatile bool displayWakeRequested  = false;  // any task may request; only Core
 unsigned long displayLastActivityMs = 0;
 unsigned long lastIdleRenderMs      = 0;
 
-/* Scan verdicts: a scan card shows "SCANNED" at once, then is patched in
+/* How long the scan card's steps stay up. A typical scan reads CHECKING for
+   about a second, then PRESENT: ~4 s in all; the worst case (no answer) is
+   SCAN_VERDICT_WAIT_MS + SCAN_SAVED_CARD_MS. None of it holds up the next
+   student -- a new scan replaces the card at once. */
+#define SCAN_VERDICT_WAIT_MS     4000UL  // CHECKING stays up until the verdict, at most this long
+#define SCAN_PRESENT_CARD_MS     3000UL  // PRESENT, counted from when it appears
+#define SCAN_REJECTED_CARD_MS    4000UL  // NOT LOGGED + reason: a little longer, there's a reason to read
+#define SCAN_SAVED_CARD_MS       2000UL  // no verdict in time: SAVED / Sends later
+
+/* Scan verdicts: a scan card shows "CHECKING" at once, then is patched in
    place with the server's answer (PRESENT / NOT LOGGED) when flushQueue
    (NetworkTask, Core 0) gets it. Single slot keyed by scan_id, under
    displayMutex: flushing a backlog after an outage overwrites it over and
@@ -1183,7 +1192,11 @@ void postScanVerdict(const String &entryPayload, bool ok, int httpCode, const St
 void checkScanVerdict() {
   if (pendingScanId.length() == 0) return;
   if ((long)(millis() - pendingScanDeadlineMs) > 0) {
-    pendingScanId = "";  // 4 s correlation window over -- stop watching
+    // No answer in time (slow link, server busy). The scan is safe in the
+    // queue and goes later; say so rather than leaving CHECKING up or
+    // silently dropping back to idle.
+    postDisplayState(TIER_INTERACTION, SCAN_SAVED_CARD_MS, "SAVED", pendingScanName, "Sends later");
+    pendingScanId = "";
     return;
   }
   xSemaphoreTake(displayMutex, portMAX_DELAY);
@@ -1193,11 +1206,10 @@ void checkScanVerdict() {
   xSemaphoreGive(displayMutex);
   if (!have) return;
 
-  // Keep the card up ~2.5 s from the scan in total; a late verdict still gets
-  // a full second rather than vanishing.
-  unsigned long elapsed = millis() - pendingScanStartMs;
-  unsigned long remainingMs = (elapsed < 2500) ? (2500 - elapsed) : 1000;
-  postDisplayState(TIER_INTERACTION, remainingMs, headline, pendingScanName, reason);
+  // The verdict gets its full time from when it appears, however long the
+  // server took.
+  const unsigned long showMs = (headline == "PRESENT") ? SCAN_PRESENT_CARD_MS : SCAN_REJECTED_CARD_MS;
+  postDisplayState(TIER_INTERACTION, showMs, headline, pendingScanName, reason);
   pendingScanId = "";
 }
 
@@ -2623,8 +2635,8 @@ void FingerprintTask(void *pvParameters) {
         String payload;
         serializeJson(doc, payload);
 
-        // Two-phase card: "SCANNED" now, patched with the server's verdict
-        // by checkScanVerdict() if it lands within 4 s. When the device
+        // Two-phase card: "CHECKING" now, replaced by the server's verdict
+        // (checkScanVerdict) or, after SCAN_VERDICT_WAIT_MS, by SAVED. When the device
         // already knows no answer can come (offline / server unreachable /
         // no device key yet), say "SAVED" instead of promising a confirmation.
         String cardName = resolveScanCardName(studentName, studentId);
@@ -2637,8 +2649,10 @@ void FingerprintTask(void *pvParameters) {
           pendingScanId = scanId;
           pendingScanName = cardName;
           pendingScanStartMs = millis();
-          pendingScanDeadlineMs = pendingScanStartMs + 4000;
-          postDisplayState(TIER_INTERACTION, 1500, "SCANNED", cardName, "");
+          pendingScanDeadlineMs = pendingScanStartMs + SCAN_VERDICT_WAIT_MS;
+          // Stays up until checkScanVerdict() replaces it with the verdict or,
+          // at the deadline, SAVED; the extra 500 ms is only a backstop.
+          postDisplayState(TIER_INTERACTION, SCAN_VERDICT_WAIT_MS + 500, "CHECKING", cardName, "");
         } else {
           pendingScanId = "";
           postDisplayState(TIER_INTERACTION, 1500, "SAVED", cardName,
