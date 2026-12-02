@@ -1,0 +1,64 @@
+# Runs the device edge functions against a throwaway local Supabase stack on
+# GitHub's runner and checks per-device keys / shared-secret rules
+# (backend/scripts/test-device-auth.sh). Never touches the cloud project:
+# every secret here is generated for the run and thrown away with it.
+name: Backend tests
+
+on:
+  push:
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend-tests.yml"
+  pull_request:
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  device-auth:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.103.0
+
+      - name: Generate throwaway function secrets
+        run: |
+          {
+            echo "DEVICE_SHARED_SECRET=$(openssl rand -hex 32)"
+            echo "CRON_SECRET=$(openssl rand -hex 32)"
+          } > supabase/functions/.env
+
+      - name: Start local Supabase (all migrations applied)
+        # Services the tests don't use are left out to save time. Output is
+        # discarded: it lists the stack's local keys.
+        run: supabase start -x studio,imgproxy,mailpit,logflare,vector,supavisor,postgres-meta > /dev/null
+
+      - name: Serve edge functions
+        run: |
+          supabase functions serve --env-file supabase/functions/.env > "$RUNNER_TEMP/functions.log" 2>&1 &
+          url=$(supabase status -o env | sed -nE 's/^API_URL="?([^"]*)"?$/\1/p')/functions/v1/log-attendance
+          for i in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$url" || true)
+            [ "$code" = "401" ] && { echo "functions up after ${i}x2s"; exit 0; }
+            sleep 2
+          done
+          echo "::error title=functions serve::edge functions did not come up (last HTTP $code)"
+          exit 1
+
+      - name: Device auth tests
+        run: bash scripts/test-device-auth.sh
+
+      - name: Function log (on failure)
+        if: failure()
+        run: tail -n 80 "$RUNNER_TEMP/functions.log" || true

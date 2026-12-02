@@ -115,13 +115,18 @@ academic        (id, term, year, status, start_date, end_date)
 -- Students
 students        (id, sid, fullname, form, class, fin1, fin2, status, device_id, created_at)
 
--- One ESP32 per classroom
-devices         (id, form, class)
+-- One ESP32 per classroom. secret_hash = SHA-256 of the device's own key
+-- (NULL = it still uses the shared secret); the key itself is never stored.
+devices         (id, form, class, secret_hash, secret_set_at)
 
 -- Attendance records (present/absent), written by log-attendance or mark-absent.
 -- One row per student per day: unique (sid, date); scan_id unique. A late
 -- offline scan replaces mark-absent's "absent" placeholder for that day.
-attendance      (id, sid→students, academic_id→academic, device_id→devices, date, time, status, scan_id)
+-- date/time = the device's clock; received_at = when the server wrote the row
+-- (NULL before 2026-12); device_id = the STUDENT's device; source_device_id =
+-- the device that sent the scan with its own key (NULL = shared secret).
+attendance      (id, sid→students, academic_id→academic, device_id→devices, date, time, status, scan_id,
+                 received_at, source_device_id→devices)
 
 -- Remote fingerprint enrollment queue. dispatched_at/attempts drive re-delivery
 -- of jobs stuck in_progress; last_error is the failure reason; allow_overwrite is
@@ -195,9 +200,24 @@ Additional accounts are created through the `/users` page in the dashboard.
 
 ## Device Authentication
 
-ESP32 devices send an `x-device-secret` header on every call to `log-attendance`, `get-enrollment-job`, `update-enrollment-job` and `firmware-latest`; the functions compare it with the `DEVICE_SHARED_SECRET` edge-function secret. The firmware's copy lives in the gitignored `firmware/ClassAttendance_Current_RTC/secrets.h`. A device whose secret doesn't match gets 401s, keeps its scans queued, and shows `AUTH FAIL` (firmware ≥ 1.13) until it's reflashed.
+ESP32 devices send an `x-device-secret` header on every call to `log-attendance`, `get-enrollment-job`, `update-enrollment-job` and `firmware-latest`. `backend/supabase/functions/_shared/auth.ts` decides who sent it:
 
-The 15:00 UTC pg_cron job calls `mark-absent` through pg_net with an `x-cron-secret` header (not `Authorization`, which the gateway strips), checked against the `CRON_SECRET` edge-function secret. The cron job reads the secret and the project URL from Vault (`cron_secret`, `supabase_project_url`), so neither is in migration history.
+- **The device's own key** (the move to per-device keys is under way): the SHA-256 of the header matches `devices.secret_hash`, so the server knows exactly which device is calling. That device may only log its own students (`students.device_id`), fetch and report only its own enrollment jobs, and is recorded as `attendance.source_device_id`.
+- **The shared `DEVICE_SHARED_SECRET`** (every device today; its copy is in the gitignored `firmware/ClassAttendance_Current_RTC/secrets.h`): accepted only for devices that have **no** key yet. Once a device has a key, the shared secret can no longer log its students or touch its jobs. Unsetting the `DEVICE_SHARED_SECRET` edge-function secret switches this path off for good.
+
+A device whose secret matches neither gets 401s, keeps its scans queued, and shows `AUTH FAIL` (firmware ≥ 1.13) until it's fixed. Comparisons hash both sides and compare in constant time.
+
+`log-attendance` also refuses, with **422** (final for the firmware, which drops the scan and carries on; any other error would stall its whole queue):
+
+| `code` | When |
+|---|---|
+| `wrong_device` | The student belongs to another device (or, under the shared secret, to a device that has its own key). Also what a promoted student gets on their old classroom's device until enrolled on the new one. |
+| `clock_ahead` | The scan's time is more than 10 minutes ahead of the server. |
+| `too_old` | The scan's time is more than 8 days old (devices drop queued scans after 7). |
+
+The two time checks are only **logged** (`scan_time_window` warnings in the function's logs) until the `SCAN_TIME_WINDOW_ENFORCE` edge-function secret is set to `true`, so the real gap between `date`/`time` and `received_at` can be checked first. Error bodies never carry database messages; the detail goes to the function logs.
+
+The 15:00 UTC pg_cron job calls `mark-absent` through pg_net with an `x-cron-secret` header (not `Authorization`, which the gateway strips), checked (constant-time) against the `CRON_SECRET` edge-function secret. The cron job reads the secret and the project URL from Vault (`cron_secret`, `supabase_project_url`), so neither is in migration history.
 
 All five functions are deployed with `verify_jwt = false` (devices and pg_net send no JWT). Deploying with the default `verify_jwt = true` makes every device call fail with 401.
 
@@ -222,12 +242,14 @@ OLAG-attendance-system/
 │   ├── certs.h                                  ← pinned TLS root/intermediate CAs
 │   └── secrets.example.h                        ← copy to secrets.h (gitignored)
 ├── backend/
-│   └── supabase/
-│       ├── config.toml                          ← function settings (verify_jwt = false), auth config
-│       ├── functions/                           ← log-attendance, get-enrollment-job,
-│       │                                          update-enrollment-job, mark-absent,
-│       │                                          firmware-latest
-│       └── migrations/                          ← all DB migrations (apply in order)
+│   ├── supabase/
+│   │   ├── config.toml                          ← function settings (verify_jwt = false), auth config
+│   │   ├── functions/                           ← log-attendance, get-enrollment-job,
+│   │   │                                          update-enrollment-job, mark-absent,
+│   │   │                                          firmware-latest; _shared/ (device auth, JSON helpers)
+│   │   └── migrations/                          ← all DB migrations (apply in order)
+│   └── scripts/                                 ← check-firmware-latest.sh, test-device-auth.sh (local stack only;
+│                                                  CI runs it: .github/workflows/backend-tests.yml)
 ├── docs/                                        ← setup guide, role manuals, test checklists
 ├── hardware/                                    ← PCB (KiCad) and enclosure (FreeCAD/3MF)
 └── frontend/

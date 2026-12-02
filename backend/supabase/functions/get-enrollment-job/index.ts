@@ -1,15 +1,11 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import { json, serverError } from "../_shared/http.ts";
+import { authenticateDevice } from "../_shared/auth.ts";
 
 const supabase = createClient(
   Deno.env.get("SUPABASE_URL")!,
   Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
 );
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
 
 Deno.serve(async (req: Request) => {
   try {
@@ -17,8 +13,9 @@ Deno.serve(async (req: Request) => {
       return json({ error: "Method not allowed" }, 405);
     }
 
-    // Authenticate the device — every ESP32 must send the shared secret as X-Device-Secret.
-    if (req.headers.get("x-device-secret") !== Deno.env.get("DEVICE_SHARED_SECRET")) {
+    // Authenticate the device: its own key, or the shared secret. See _shared/auth.ts.
+    const auth = await authenticateDevice(req, supabase);
+    if (!auth) {
       return json({ error: "Unauthorized" }, 401);
     }
 
@@ -28,23 +25,37 @@ Deno.serve(async (req: Request) => {
     } catch {
       return json({ error: "Invalid JSON body" }, 400);
     }
-    const { class_name } = parsed;
-    if (!class_name) {
-      return json({ error: "Missing class_name" }, 400);
-    }
 
-    // Resolve device UUID from class name (stored as "form class", e.g. "Form 1 A")
-    const { data: devices, error: deviceError } = await supabase
-      .from("devices")
-      .select("id, form, class");
+    // Which device's queue to serve.
+    //   Own key: the device that holds the key. The class_name it also sends
+    //   is ignored, so it can only ever take its own jobs.
+    //   Shared secret: resolved from class_name ("form class", e.g. "Form 1 A")
+    //   as before, but only for a device that has no key yet -- a device with
+    //   its own key can't be served under the shared secret.
+    let deviceId: string;
+    if (auth.kind === "device") {
+      deviceId = auth.device.id;
+    } else {
+      const { class_name } = parsed;
+      if (!class_name) {
+        return json({ error: "Missing class_name" }, 400);
+      }
+      const { data: devices, error: deviceError } = await supabase
+        .from("devices")
+        .select("id, form, class, secret_hash");
 
-    if (deviceError) {
-      return json({ error: "Failed to look up device" }, 500);
-    }
+      if (deviceError) {
+        return serverError("device lookup", deviceError);
+      }
 
-    const device = devices?.find((d) => `${d.form} ${d["class"]}` === class_name);
-    if (!device) {
-      return json({ error: `Device not found: ${class_name}` }, 404);
+      const device = devices?.find((d) => `${d.form} ${d["class"]}` === class_name);
+      if (!device) {
+        return json({ error: "Device not found" }, 404);
+      }
+      if (device.secret_hash) {
+        return json({ error: "Unauthorized" }, 401);
+      }
+      deviceId = device.id;
     }
 
     // Dispatch the oldest actionable job for this device: a fresh `pending`
@@ -61,14 +72,14 @@ Deno.serve(async (req: Request) => {
         id, command, fid, finger_slot, note, status, attempts, allow_overwrite,
         student:student_id(id, sid, fullname)
       `)
-      .eq("device_id", device.id)
+      .eq("device_id", deviceId)
       .or(`status.eq.pending,and(status.eq.in_progress,dispatched_at.lt.${staleCutoff})`)
       .order("created_at", { ascending: true })
       .limit(1)
       .maybeSingle();
 
     if (error) {
-      return json({ error: error.message }, 500);
+      return serverError("job lookup", error);
     }
 
     if (!job) {
@@ -142,6 +153,6 @@ Deno.serve(async (req: Request) => {
       200
     );
   } catch (e) {
-    return json({ error: `Internal error: ${e instanceof Error ? e.message : String(e)}` }, 500);
+    return serverError("get-enrollment-job", e);
   }
 });

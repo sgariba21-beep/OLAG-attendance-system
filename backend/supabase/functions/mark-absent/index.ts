@@ -1,15 +1,11 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import { json, serverError } from "../_shared/http.ts";
+import { secretMatches } from "../_shared/auth.ts";
 
 const supabase = createClient(
   Deno.env.get("SUPABASE_URL")!,
   Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
 );
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
 
 Deno.serve(async (req: Request) => {
   try {
@@ -21,7 +17,7 @@ Deno.serve(async (req: Request) => {
     // Authenticate the caller — only pg_cron should be able to trigger absent-marking.
     // We use x-cron-secret rather than Authorization because Kong intercepts and strips
     // the Authorization header before it reaches the function, even with verify_jwt = false.
-    if (req.headers.get("x-cron-secret") !== Deno.env.get("CRON_SECRET")) {
+    if (!(await secretMatches(req.headers.get("x-cron-secret"), Deno.env.get("CRON_SECRET")))) {
       return json({ error: "Unauthorized" }, 401);
     }
 
@@ -84,7 +80,7 @@ Deno.serve(async (req: Request) => {
       .eq("status", "present");
 
     if (presentError) {
-      return json({ error: presentError.message }, 500);
+      return serverError("present lookup", presentError);
     }
 
     // Build a set of student UUIDs who are already marked present today
@@ -115,7 +111,7 @@ Deno.serve(async (req: Request) => {
       .upsert(absentRecords, { onConflict: "sid,date", ignoreDuplicates: true });
 
     if (insertError) {
-      return json({ error: insertError.message }, 500);
+      return serverError("insert absent marks", insertError);
     }
 
     return json(
@@ -123,6 +119,6 @@ Deno.serve(async (req: Request) => {
       200
     );
   } catch (e) {
-    return json({ error: `Internal error: ${e instanceof Error ? e.message : String(e)}` }, 500);
+    return serverError("mark-absent", e);
   }
 });

@@ -1,15 +1,11 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import { json, serverError } from "../_shared/http.ts";
+import { authenticateDevice } from "../_shared/auth.ts";
 
 const supabase = createClient(
   Deno.env.get("SUPABASE_URL")!,
   Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
 );
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
 
 // Firmware builds live in the private `firmware` Storage bucket, one file per
 // release, named <system_type>-v<major>.<minor>.<patch>.bin (OLAG-v1.13.3.bin).
@@ -30,8 +26,9 @@ Deno.serve(async (req: Request) => {
       return json({ error: "Method not allowed" }, 405);
     }
 
-    // Authenticate the device — every ESP32 must send the shared secret as X-Device-Secret.
-    if (req.headers.get("x-device-secret") !== Deno.env.get("DEVICE_SHARED_SECRET")) {
+    // Authenticate the device: its own key, or the shared secret. Either may
+    // update -- a build is the same for every device. See _shared/auth.ts.
+    if (!(await authenticateDevice(req, supabase))) {
       return json({ error: "Unauthorized" }, 401);
     }
 
@@ -53,7 +50,7 @@ Deno.serve(async (req: Request) => {
       .list("", { limit: 1000 });
 
     if (listError) {
-      return json({ error: `Failed to list firmware: ${listError.message}` }, 500);
+      return serverError("list firmware", listError);
     }
 
     // Newest build for this variant. Anything not named like a release
@@ -77,7 +74,7 @@ Deno.serve(async (req: Request) => {
       .createSignedUrl(latest.name, SIGNED_URL_TTL_SECONDS);
 
     if (signError || !signed) {
-      return json({ error: `Failed to sign download URL: ${signError?.message ?? "no URL"}` }, 500);
+      return serverError("sign download URL", signError ?? "no URL");
     }
 
     return json(
@@ -89,6 +86,6 @@ Deno.serve(async (req: Request) => {
       200
     );
   } catch (e) {
-    return json({ error: `Internal error: ${e instanceof Error ? e.message : String(e)}` }, 500);
+    return serverError("firmware-latest", e);
   }
 });
