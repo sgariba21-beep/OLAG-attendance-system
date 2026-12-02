@@ -106,5 +106,6 @@ Needs the backend from README rollout step 8 and the Devices page key button (st
 | 7.9 | Scan a finger whose student is now on **another** device (e.g. promoted, finger still on this sensor) | `NOT LOGGED` + `Wrong device`; later scans of other students still go through (queue not stuck) | ☐ Pass ☐ Fail |
 | 7.10 | Upload a higher test build (e.g. `OLAG-v1.14.1.bin`) and power-cycle | Updates over the air using its key; after the reboot `KEYINFO` shows the same fingerprint | ☐ Pass ☐ Fail |
 | 7.11 | `CLEARKEY` | `Key removed…`; `NO KEY` again; Devices page still shows the key until **Remove key…** | ☐ Pass ☐ Fail |
-| 7.12 | Scan with the server slowed or blocked (e.g. Wi-Fi up, internet unplugged at the router) | `CHECKING` stays up ~4 s, then `SAVED` + `Sends later` for ~2 s; the scan goes through once the internet is back |
+| 7.12 | Scan with the server slowed or blocked (e.g. Wi-Fi up, internet unplugged at the router) | `CHECKING`, then `SAVED` + `Sends later` (as soon as the send fails, at most ~6 s) for ~2 s; the scan goes through once the internet is back |
 | 7.13 | Scan a student who will be refused (e.g. **Wrong device**, or on a holiday) | `CHECKING`, then `NOT LOGGED` + reason stays ~4 s |
+| 7.14 | Scan the same student again after the 60 s cooldown (a duplicate for the day), including straight after reconnecting from 7.12 | `CHECKING`, then `PRESENT` + `Already in` (not `SAVED`) |

@@ -344,7 +344,8 @@ The student places a finger on the sensor once when they arrive.
 | Screen | Meaning |
 |---|---|
 | `CHECKING` + name, then `PRESENT` | Recorded |
-| `SAVED` + `Sends later` | The server didn't answer within 4 seconds; the scan is saved and sent automatically |
+| `SAVED` + `Sends later` | The scan couldn't be sent right now (slow or no internet); it's saved and sent automatically |
+| `PRESENT` + `Already in` | The student was already marked present today; nothing changes |
 | `SAVED` | Recorded on the device while offline; sent automatically later |
 | `COOLDOWN` | Already scanned in the last 60 seconds; the first scan counted |
 | `NO MATCH` | That finger isn't enrolled on this device |

@@ -230,10 +230,14 @@ unsigned long displayLastActivityMs = 0;
 unsigned long lastIdleRenderMs      = 0;
 
 /* How long the scan card's steps stay up. A typical scan reads CHECKING for
-   about a second, then PRESENT: ~4 s in all; the worst case (no answer) is
-   SCAN_VERDICT_WAIT_MS + SCAN_SAVED_CARD_MS. None of it holds up the next
-   student -- a new scan replaces the card at once. */
-#define SCAN_VERDICT_WAIT_MS     4000UL  // CHECKING stays up until the verdict, at most this long
+   1-3 s (the device's own TLS handshake is 1-3 s, the server ~0.5-1 s), then
+   PRESENT: ~4-6 s in all. A send that fails switches to SAVED at once
+   (postScanDeferred); only a send that hangs reaches the cap, for a worst
+   case of SCAN_VERDICT_WAIT_MS + SCAN_SAVED_CARD_MS. None of it holds up the
+   next student -- a new scan replaces the card at once. (4 s was too tight:
+   with an enrollment poll handshaking at the same moment, real answers
+   landed just after it.) */
+#define SCAN_VERDICT_WAIT_MS     6000UL  // CHECKING stays up until the verdict, at most this long
 #define SCAN_PRESENT_CARD_MS     3000UL  // PRESENT, counted from when it appears
 #define SCAN_REJECTED_CARD_MS    4000UL  // NOT LOGGED + reason: a little longer, there's a reason to read
 #define SCAN_SAVED_CARD_MS       2000UL  // no verdict in time: SAVED / Sends later
@@ -384,6 +388,8 @@ void noteDisplayActivity();
 void renderDisplayIfDirty();
 String sanitizeForDisplay(const String &s);
 void postScanVerdict(const String &entryPayload, bool ok, int httpCode, const String &body);
+void postVerdictSlot(const String &scanId, const String &headline, const String &reason);
+void postScanDeferred(const String &entryPayload);
 void checkScanVerdict();
 String resolveScanCardName(const String &name, const String &sid);
 void queueDepthAdjust(long delta);
@@ -1155,11 +1161,14 @@ void postScanVerdict(const String &entryPayload, bool ok, int httpCode, const St
 
   String headline, reason;
   if (ok) {
-    // "duplicate" means a present row already exists today -- still present.
+    // "duplicate" means a present row already exists today -- still present,
+    // and the student should see that this scan didn't need to count.
     // (The message checks cover a log-attendance deployed before the codes.)
-    if (code == "logged" || code == "duplicate" ||
-        (code.length() == 0 && (message.startsWith("Attendance logged") || message.startsWith("Duplicate")))) {
+    const bool dup = code == "duplicate" || (code.length() == 0 && message.startsWith("Duplicate"));
+    if (code == "logged" || dup ||
+        (code.length() == 0 && message.startsWith("Attendance logged"))) {
       headline = "PRESENT";
+      if (dup) reason = "Already in";
     } else {
       headline = "NOT LOGGED";
       reason = code == "weekend"     ? "Weekend"
@@ -1179,12 +1188,28 @@ void postScanVerdict(const String &entryPayload, bool ok, int httpCode, const St
            :                             "Rejected";
   }
 
+  postVerdictSlot(scanId, headline, reason);
+}
+
+void postVerdictSlot(const String &scanId, const String &headline, const String &reason) {
   xSemaphoreTake(displayMutex, portMAX_DELAY);
   verdictScanId   = scanId;
   verdictHeadline = headline;
   verdictReason   = reason;
   verdictPending  = true;
   xSemaphoreGive(displayMutex);
+}
+
+/* A send of this scan just failed in a way that will be retried (network,
+   5xx, 429, 401). Not a verdict -- the scan stays queued -- but if it's the
+   one on screen, the card can say so at once instead of waiting out
+   SCAN_VERDICT_WAIT_MS. Ignored unless FingerprintTask is watching it. */
+void postScanDeferred(const String &entryPayload) {
+  JsonDocument reqDoc;
+  if (deserializeJson(reqDoc, entryPayload)) return;
+  String scanId = reqDoc["scan_id"] | "";
+  if (scanId.length() == 0) return;
+  postVerdictSlot(scanId, "SAVED", "Sends later");
 }
 
 // Core 1, every loop: patch the live scan card if its verdict has arrived.
@@ -1208,7 +1233,9 @@ void checkScanVerdict() {
 
   // The verdict gets its full time from when it appears, however long the
   // server took.
-  const unsigned long showMs = (headline == "PRESENT") ? SCAN_PRESENT_CARD_MS : SCAN_REJECTED_CARD_MS;
+  const unsigned long showMs = (headline == "PRESENT") ? SCAN_PRESENT_CARD_MS
+                             : (headline == "SAVED")   ? SCAN_SAVED_CARD_MS
+                             :                           SCAN_REJECTED_CARD_MS;
   postDisplayState(TIER_INTERACTION, showMs, headline, pendingScanName, reason);
   pendingScanId = "";
 }
@@ -1994,6 +2021,9 @@ void flushQueue() {
     // per queued scan.
     Serial.printf("flushQueue: send failed (code=%d). Keeping it and the %u after it.\n",
                   httpCode, (unsigned)(pending.size() - i - 1));
+    // If a student is watching this scan's card, tell them now rather than
+    // leaving CHECKING up until the timeout.
+    postScanDeferred(entry);
     keep.insert(keep.end(), pending.begin() + i, pending.end());
     break;
   }
@@ -2311,14 +2341,19 @@ void NetworkTask(void *pvParameters) {
 
     if (linkUp && reachable) {
       unreachableSinceMs = 0;
+      // Scans first: a student may be watching the screen for this one's
+      // verdict. The clock sync below can take 2-12 s (2 s settle + up to
+      // 10 s NTP wait) and used to run first after every reconnect, so the
+      // first scan back missed its verdict window. The RTC keeps time
+      // meanwhile; a few seconds' delay in resyncing doesn't matter.
+      flushQueue();
+      flushEnrollReports();
       if (!rtcSynced) {
         configTime(0, 0, "pool.ntp.org", "time.nist.gov");
         vTaskDelay(pdMS_TO_TICKS(2000));
         syncRTCFromNTP();
         rtcSynced = true;
       }
-      flushQueue();
-      flushEnrollReports();
     } else if (linkUp && !reachable) {
       // Associated, but the server won't answer -- a wedged TLS/socket stack,
       // a stale lease, or a filtering middlebox. Keep trying (the next POST
