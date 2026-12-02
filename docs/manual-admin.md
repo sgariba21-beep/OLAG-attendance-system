@@ -214,7 +214,7 @@ Students place a finger on the device once when they arrive.
 | `NO MATCH` | That finger isn't enrolled on this device |
 | `NOT LOGGED` · `Holiday`, `Weekend`, `Before term` or `After term` | Not a school day for the system. Check the holidays and the term's dates if that's wrong. |
 | `NOT LOGGED` · `Not on roster` | The student is inactive, or their School ID was changed after enrollment |
-| `Offline`, `No server`, `AUTH FAIL`, `NO SENSOR`, `NO CLASS` | A device problem: tell a super admin |
+| `Offline`, `No server`, `NO KEY`, `AUTH FAIL`, `NO SENSOR`, `NO CLASS` | A device problem: tell a super admin |
 
 ---
 

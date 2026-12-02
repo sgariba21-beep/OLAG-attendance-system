@@ -39,7 +39,7 @@ This README is the technical reference: architecture, schema, auth model and fil
 └───────────────────────────────────────────────────────────────────────┘
 ```
 
-Devices talk straight to the Supabase edge functions over HTTPS; there is no server of ours in between (the Cloudflare Tunnel and local Supabase instance from the first deployment are retired). Each device holds the shared device secret in its gitignored `secrets.h` and validates the server certificate against `certs.h`.
+Devices talk straight to the Supabase edge functions over HTTPS; there is no server of ours in between (the Cloudflare Tunnel and local Supabase instance from the first deployment are retired). Each device holds its own key in its flash (NVS), set once over USB serial with `SETKEY` (firmware ≥ 1.14.0; older builds compiled one shared secret in from a gitignored `secrets.h`), and validates the server certificate against `certs.h`.
 
 **Why server-side only auth?** The dashboard never talks to Supabase from the browser: every query runs in Next.js server components, server actions and API routes (the live-update streams are server-side SSE routes too), so no Supabase key or session token is exposed to the client.
 
@@ -100,7 +100,8 @@ What the device shows:
 - **Scans:** `SCANNED` + name, then the server's verdict (`PRESENT`, or `NOT LOGGED` with the reason); `SAVED` when offline; `COOLDOWN`, `NO MATCH`, `NOT MAPPED`.
 - **Enrollment:** `PRESS 1/2` → `REMOVE` → `PRESS 2/2` → `ENROLLED`, or the exact failure; delete and clear-all results.
 - **Setup:** the master finger must be scanned **twice within 8 s** (`CONFIRM?`) to open the setup portal, which shows the AP name and address and closes itself after 5 idle minutes.
-- **Problems:** `NO SENSOR`, `AUTH FAIL` (server rejects this device's `DEVICE_SECRET` — reflash it), `NO CLASS` (set the class in the portal), `OTA UPDATE` with progress.
+- **Problems:** `NO SENSOR`, `NO KEY` (no device key yet: `SETKEY` over USB), `AUTH FAIL` (the server rejects this device's key: enter the current one with `SETKEY`), `NO CLASS` (set the class in the portal), `OTA UPDATE` with progress.
+- **Scan verdicts** besides `PRESENT`: `NOT LOGGED` with `Not on roster`, `Wrong device` (the student is enrolled on another device), `Clock wrong` / `Too old` (the scan's time is far from the server's), `Weekend`, `Holiday`, `Before term` / `After term`; `SAVED` with `Offline`, `No server` or `No key` when no answer can come yet.
 
 ---
 
@@ -202,8 +203,8 @@ Additional accounts are created through the `/users` page in the dashboard.
 
 ESP32 devices send an `x-device-secret` header on every call to `log-attendance`, `get-enrollment-job`, `update-enrollment-job` and `firmware-latest`. `backend/supabase/functions/_shared/auth.ts` decides who sent it:
 
-- **The device's own key** (the move to per-device keys is under way): the SHA-256 of the header matches `devices.secret_hash`, so the server knows exactly which device is calling. That device may only log its own students (`students.device_id`), fetch and report only its own enrollment jobs, and is recorded as `attendance.source_device_id`.
-- **The shared `DEVICE_SHARED_SECRET`** (every device today; its copy is in the gitignored `firmware/ClassAttendance_Current_RTC/secrets.h`): accepted only for devices that have **no** key yet. Once a device has a key, the shared secret can no longer log its students or touch its jobs. Unsetting the `DEVICE_SHARED_SECRET` edge-function secret switches this path off for good.
+- **The device's own key** (firmware ≥ 1.14.0 keeps it in NVS, set over USB serial with `SETKEY`; the Devices page creates it): the SHA-256 of the header matches `devices.secret_hash`, so the server knows exactly which device is calling. That device may only log its own students (`students.device_id`), fetch and report only its own enrollment jobs, and is recorded as `attendance.source_device_id`.
+- **The shared `DEVICE_SHARED_SECRET`** (what firmware ≤ 1.13.x had compiled in, from a gitignored `secrets.h`; 1.14.0 has no shared secret at all): accepted only for devices that have **no** key yet. Once a device has a key, the shared secret can no longer log its students or touch its jobs. Unsetting the `DEVICE_SHARED_SECRET` edge-function secret switches this path off for good.
 
 A device whose secret matches neither gets 401s, keeps its scans queued, and shows `AUTH FAIL` (firmware ≥ 1.13) until it's fixed. Comparisons hash both sides and compare in constant time.
 
@@ -239,8 +240,7 @@ OLAG-attendance-system/
 ├── README.md                                    ← you are here
 ├── firmware/ClassAttendance_Current_RTC/
 │   ├── ClassAttendance_Current_RTC.ino          ← ESP32 firmware
-│   ├── certs.h                                  ← pinned TLS root/intermediate CAs
-│   └── secrets.example.h                        ← copy to secrets.h (gitignored)
+│   └── certs.h                                  ← pinned TLS root/intermediate CAs
 ├── backend/
 │   ├── supabase/
 │   │   ├── config.toml                          ← function settings (verify_jwt = false), auth config
@@ -311,13 +311,13 @@ The dashboard is available at `http://localhost:3000`.
 
 ### 3. Flash a device
 
-Copy `firmware/ClassAttendance_Current_RTC/secrets.example.h` to `secrets.h` and set `DEVICE_SECRET` (must match the `DEVICE_SHARED_SECRET` edge-function secret). Open `ClassAttendance_Current_RTC.ino` in Arduino IDE with the libraries listed under [Firmware](#firmware), select the ESP32 board, and upload. On first boot the device opens the `Attendance-Setup` WiFi portal for the network credentials and class.
+Open `ClassAttendance_Current_RTC.ino` in Arduino IDE with the libraries listed under [Firmware](#firmware), select the ESP32 board, and upload. No secret goes into the build. On first boot the device opens the `Attendance-Setup` WiFi portal for the network credentials and class. Then give it its key: on the dashboard's Devices page, use the device's key button → **Set up key…**, and paste the `SETKEY …` line it shows into the Arduino IDE Serial Monitor (115200 baud, line ending **Newline**). The device answers `Key saved. Fingerprint: …`, which must match the page. Until then it shows `NO KEY` and keeps its scans queued.
 
 ---
 
 ## Releasing firmware (OTA)
 
-Every build has `DEVICE_SECRET` compiled in, so builds are kept in a **private** Supabase Storage bucket, `firmware`, and never published anywhere public (and never committed). Firmware ≥ 1.13.2 checks for an update once per boot. From 1.13.4 the check runs from `loop()` once the device is online (WiFi up, server not known unreachable) for `OTA_SETTLE_MS` (10 s), so a device that boots offline checks as soon as it connects; 1.13.2–1.13.3 checked only if WiFi was up at boot, after a random 0–120 s delay:
+Builds from 1.14.0 carry no secret (each device's key lives in its NVS and survives OTA updates). Builds of 1.13.x and older had the shared `DEVICE_SECRET` compiled in, so the bucket, `firmware`, stays **private** and builds are never committed. Firmware ≥ 1.13.2 checks for an update once per boot. From 1.13.4 the check runs from `loop()` once the device is online (WiFi up, server not known unreachable) for `OTA_SETTLE_MS` (10 s), so a device that boots offline checks as soon as it connects; 1.13.2–1.13.3 checked only if WiFi was up at boot, after a random 0–120 s delay:
 
 1. The device POSTs its `SYSTEM_TYPE` and version to `firmware-latest`, with its `x-device-secret`.
 2. The function finds the highest `OLAG-v<major>.<minor>.<patch>.bin` in the bucket and answers with its name and a signed download URL valid for 10 minutes. Files named any other way are ignored.
@@ -325,8 +325,8 @@ Every build has `DEVICE_SECRET` compiled in, so builds are kept in a **private**
 
 To release a build:
 
-1. Bump `FIRMWARE_VERSION` in `ClassAttendance_Current_RTC.ino`, with your real `secrets.h` in place. (Devices only take a **strictly higher** version, so every release needs a new number, even for a one-line fix.)
-2. Arduino IDE → **Sketch → Export Compiled Binary**. Take `build/esp32.esp32.esp32/ClassAttendance_Current_RTC.ino.bin` from the sketch folder — not the `.merged.bin` or `.bootloader.bin` next to it. (`build/` is gitignored: it holds the device secret.)
+1. Bump `FIRMWARE_VERSION` in `ClassAttendance_Current_RTC.ino`. (Devices only take a **strictly higher** version, so every release needs a new number, even for a one-line fix.)
+2. Arduino IDE → **Sketch → Export Compiled Binary**. Take `build/esp32.esp32.esp32/ClassAttendance_Current_RTC.ino.bin` from the sketch folder — not the `.merged.bin` or `.bootloader.bin` next to it. (`build/` is gitignored; builds before 1.14.0 there hold the old shared secret.)
 3. Rename it `OLAG-v<version>.bin` (e.g. `OLAG-v1.13.3.bin`) and upload it to the **top level** of the bucket in the Supabase dashboard → Storage → `firmware` (not inside a folder, or it is ignored).
 4. Check it before any device sees it:
 
@@ -334,7 +334,7 @@ To release a build:
    bash backend/scripts/check-firmware-latest.sh
    ```
 
-   It asks `firmware-latest` what a device would be told, downloads that build and checks the things the ESP32 depends on (a known size, not chunked, a genuine app image). It ends with `OK: a device can flash this.` and prints neither your secret nor the download link.
+   It asks for a device key (not echoed; or set `OLAG_DEVICE_KEY`) — keep the key of a bench device for this — then asks `firmware-latest` what a device would be told, downloads that build and checks the things the ESP32 depends on (a known size, not chunked, a genuine app image). It ends with `OK: a device can flash this.` and prints neither the key nor the download link.
 5. Power-cycle **one** device and watch the Serial Monitor (115200 baud): `OTA: Current=… Latest=…`, then `OTA UPDATE` with a rising percentage on the OLED, then a reboot onto the new version. Once that works, the rest update on their next boot.
 
 Things to know:
@@ -342,7 +342,8 @@ Things to know:
 - **Devices check once per boot**, not on a timer. A device that stays powered for weeks takes a new build the next time it restarts (a power cut, or unplug/replug it). A check that got no answer (link or TLS failure, 5xx, 429) doesn't count: it is asked again on coming back online, or every 5 minutes (`OTA_RETRY_MS`). A 4xx such as 401 does count; asking again would get the same answer.
 - **Devices never downgrade.** Deleting a bad build doesn't roll anything back; upload a fixed build with a higher version instead. Deleting the newest file only stops devices that haven't updated yet from taking it.
 - **Firmware 1.13.1 and older** still look for updates on GitHub and can't reach them. Each of those devices needs one USB flash to 1.13.2; after that, updates arrive over the air.
-- **Changing `DEVICE_SECRET`** needs a USB flash of every device: a device with the old secret is refused by `firmware-latest` too.
+- **A device's key** is changed with **Replace key…** on the Devices page plus `SETKEY` over USB on that device; no reflash. A device whose key the server doesn't accept is refused by `firmware-latest` too, so it can't update itself until the key is fixed.
+- **Moving a 1.13.x device to 1.14.0** needs one USB visit anyway (flash 1.14.0, then `SETKEY`). Taken over the air instead, 1.14.0 boots with no key and shows `NO KEY` until `SETKEY`.
 - **If an update fails** the device keeps running the old firmware and tries again on its next boot: the new image is written to a spare partition, and the device only switches to it after the whole download checks out. Serial prints the reason (`OTA: firmware-latest returned 401`, `Binary download returned …`, `Update.end error: …`).
 - Old builds can stay in the bucket; only the newest one is offered. Builds are small (~1.2 MB) and the bucket accepts files up to 4 MiB.
 
@@ -361,6 +362,8 @@ Things to know:
 | 7. Release firmware 1.13.4 over the air: the setup portal gets a **Show/Hide** button on the WiFi password; the OTA check runs once the device is online (a device that boots offline checks when it connects; an unanswered check is retried), with a 0–30 s wait before a download instead of 0–120 s before every check (1.13.3 was the OTA test build) | ⏳ Pending — build and upload `OLAG-v1.13.4.bin` ([Releasing firmware](#releasing-firmware-ota)); bench checks 3.8, 5.3, 5.7, 5.8. Devices on 1.13.3 take it with the old timing (0–120 s, and only if online at boot) |
 | 8. Per-device keys, backend: apply migration `20261202120000_device_keys_and_scan_receipts`, then deploy all five edge functions (they now share `functions/_shared/`; `verify_jwt = false` as before). Devices keep using the shared secret until each gets its own key | ✅ Applied and deployed 2026-12-02 (cloud migration version `20261202104442`; `log-attendance` v3, `get-enrollment-job` v3, `update-enrollment-job` v4, `firmware-latest` v2, `mark-absent` v2). Each answers 401 to a missing or wrong secret and 405 to GET; no errors in the function logs. The own-key path is tested in CI (`.github/workflows/backend-tests.yml`) and against a local stack, not yet in production. `SCAN_TIME_WINDOW_ENFORCE` is not set: the time window only logs |
 | 9. Per-device keys, dashboard: the Devices page's key button (set up / replace / remove a device's key) | ✅ Merged to `main` 2026-12-02, after step 8. Don't key a device until it runs firmware 1.14.0 (`SETKEY`), or its scans wait with AUTH FAIL until the key is removed |
+| 10. Firmware 1.14.0 on every device, each with its own key: flash over USB, then Devices page → **Set up key…** → `SETKEY` in the Serial Monitor (the devices aren't in classrooms yet, so this happens before they go live) | ⏳ Pending — compiled with arduino-cli (core 3.3.7); bench checks 7.1–7.11 in the [bench checklist](docs/firmware-1.13-bench-checklist.md) first |
+| 11. Switch the shared secret off: once every device runs 1.14.0 with its own key, delete the `DEVICE_SHARED_SECRET` edge-function secret; set `SCAN_TIME_WINDOW_ENFORCE=true` after a day of bench scans shows the device clocks within a minute; delete pre-1.14 builds from the `firmware` bucket and `build/` | ⏳ Pending — after step 10 |
 
 **How the dashboard deploys:** the Vercel project `olag-attendance` is connected to this repo. **Pushing to `main` deploys to production** (`olag-attendance.vercel.app`) automatically, with the production environment variables — seen on 2026-11-01, when merging the OTA work into `main` produced a production deployment within seconds. Pushing any other branch (`oled-and-reliability`, `OLAG-hardening`) only builds a **preview**. A deployment from another branch can still be promoted by hand: in Vercel, redeploy it to Production. So treat a push to `main` as a release: anything under `frontend/` goes live. (Changes to `backend/` and `firmware/` don't — those are deployed separately, see above.)
 

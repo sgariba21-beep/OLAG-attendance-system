@@ -36,7 +36,7 @@ For the technical design (database schema, auth model, file layout) see the [REA
 
 ```
  Classroom device (ESP32 + R503 sensor + OLED)
-        │  HTTPS, checked with the device secret
+        │  HTTPS, checked with each device's own key
         ▼
  Supabase (project tvlbcknirasvtwkikkpf)
    • edge functions: log-attendance, get-enrollment-job,
@@ -72,7 +72,7 @@ Where everything lives:
 
 - Owner access to the GitHub repository, the Supabase project and the Vercel project.
 - A super admin account on the dashboard.
-- The device secret (in your local, gitignored `firmware/ClassAttendance_Current_RTC/secrets.h`). Keep a copy somewhere safe and private; see [Secrets and security](#14-secrets-and-security).
+- The key of one bench device, for the firmware check script ([section 11](#11-updating-firmware-over-the-air)). Keep it in a password manager. Other device keys don't need keeping: a lost key is replaced from the Devices page. See [Secrets and security](#14-secrets-and-security).
 
 **Software on your computer**
 
@@ -103,7 +103,8 @@ All of this is already set up and running. This section is what you need to look
 
 - **Edge functions** (Supabase dashboard → Edge Functions): `log-attendance`, `get-enrollment-job`, `update-enrollment-job`, `mark-absent`, `firmware-latest`. All five must be deployed with **JWT verification off** (`verify_jwt = false`), because devices and the timer don't send a login token. If one is redeployed with the default setting, every device call to it fails with 401.
 - **Edge function secrets** (Edge Functions → Secrets):
-  - `DEVICE_SHARED_SECRET` — must equal `DEVICE_SECRET` in every device's firmware.
+  - `DEVICE_SHARED_SECRET` — the old shared device secret, only for devices still on firmware 1.13.x (they had it compiled in). Firmware 1.14.0 uses each device's own key instead. **Delete this secret once every device runs 1.14.0 with its key**; after that it can't be used by anyone.
+  - `SCAN_TIME_WINDOW_ENFORCE` — optional. Set to `true` to refuse scans timed more than 10 minutes ahead of the server or more than 8 days old. Unset, those are only logged.
   - `CRON_SECRET` — checked by `mark-absent`.
 - **Vault** holds `cron_secret` (the same value as `CRON_SECRET`) and `supabase_project_url`, which the 15:00 timer uses.
 - **Storage** has a private bucket, `firmware`, for over-the-air updates.
@@ -205,7 +206,7 @@ Print-ready files are in `hardware/CAD files/` (base, lid, and an outer shell fo
 ## 6. Flashing the firmware
 
 1. Open `firmware/ClassAttendance_Current_RTC/ClassAttendance_Current_RTC.ino` in Arduino IDE.
-2. **Device secret.** If `secrets.h` doesn't exist in that folder, copy `secrets.example.h` to `secrets.h` and put the real device secret in `DEVICE_SECRET`. It's the same secret for every device. `secrets.h` is gitignored; never commit it.
+2. **No secret goes into the build** (firmware 1.14.0 and later). Each device gets its own key after flashing ([section 7](#7-first-boot-and-device-setup), step 6). An old `secrets.h` in the folder is ignored.
 3. **Settings at the top of the sketch:**
 
    | Setting | Set it to |
@@ -232,7 +233,12 @@ Print-ready files are in `hardware/CAD files/` (base, lid, and an outer shell fo
 4. Save. The device restarts and joins the school Wi-Fi.
 5. Check the Serial Monitor and display:
    - `RTC synced from NTP` (the clock was set from the internet).
-   - The idle screen shows the correct time, the class name and `Online`.
+   - The idle screen shows the correct time, the class name and `Online`, with `NO KEY` on top until step 6.
+6. **Give the device its key.** On the dashboard's **Devices** page, click the key button on this device's class → **Set up key…**, tick the box and **Create key**. Copy the `SETKEY …` line it shows, paste it into the Serial Monitor (115200 baud, line ending **Newline**) and press Enter.
+   - The device answers `Key saved. Fingerprint: xxxxxxxx`. The fingerprint must match the one on the page. If it differs, paste the line again.
+   - `NO KEY` disappears. A test scan should say `PRESENT`.
+   - The key is shown only once. If you close the page before it's entered, set up a new one. `KEYINFO` in the Serial Monitor prints the device's fingerprint later.
+   - Do this before the device goes to its classroom: without a key it records scans but sends none.
 
 **Why the class name matters:** the device fetches its enrollment jobs by this name. If it doesn't match the dashboard exactly, scans still work (they identify students by School ID), but **fingerprint enrollment jobs never reach the device**.
 
@@ -306,25 +312,25 @@ Devices on firmware **1.13.2 or later** update themselves. Older firmware needs 
 **To release a new version:**
 
 1. Raise `FIRMWARE_VERSION` in the sketch. Devices only take a **strictly higher** version.
-2. Make sure your real `secrets.h` is in place. A build with the wrong secret installs fine and then shows `AUTH FAIL`, and only a USB flash fixes that.
-3. Arduino IDE → **Sketch → Export Compiled Binary**. Take `build/esp32.esp32.esp32/ClassAttendance_Current_RTC.ino.bin` from the sketch folder (not the `.merged.bin` or `.bootloader.bin` next to it).
-4. Rename it `OLAG-v<version>.bin`, for example `OLAG-v1.13.4.bin`.
-5. Upload it to the **top level** of the `firmware` bucket (Supabase dashboard → Storage → firmware). Files inside folders, or named any other way, are ignored.
-6. Check it before any device sees it. From the repository folder, in Git Bash:
+2. Arduino IDE → **Sketch → Export Compiled Binary**. Take `build/esp32.esp32.esp32/ClassAttendance_Current_RTC.ino.bin` from the sketch folder (not the `.merged.bin` or `.bootloader.bin` next to it).
+3. Rename it `OLAG-v<version>.bin`, for example `OLAG-v1.13.4.bin`.
+4. Upload it to the **top level** of the `firmware` bucket (Supabase dashboard → Storage → firmware). Files inside folders, or named any other way, are ignored.
+5. Check it before any device sees it. From the repository folder, in Git Bash:
 
    ```bash
    bash backend/scripts/check-firmware-latest.sh
    ```
 
-   It should end with `OK: a device can flash this.`
-7. Restart **one** device with the Serial Monitor open and watch it update. Once that works, the others update the next time they restart.
+   It asks for a device key (use the bench device's; it isn't shown as you type) and should end with `OK: a device can flash this.`
+6. Restart **one** device with the Serial Monitor open and watch it update. Once that works, the others update the next time they restart.
 
 **Things to know**
 
 - Devices check once each time they start, not on a timer. One that stays powered for weeks updates at its next restart (unplug and replug it). If the check couldn't get an answer (internet down), the device asks again when it's back online, or every 5 minutes.
 - **Devices never go back to an older version.** Deleting a bad build doesn't undo anything; upload a fixed build with a higher number.
 - If an update fails, the device keeps its current firmware and tries again at the next start.
-- Builds contain the device secret. Never put them anywhere public, and never commit them (`build/` is gitignored).
+- Builds from 1.14.0 contain no secret; a device's key stays in its own memory through updates. Builds of 1.13.x and older contain the old shared secret: keep those private and never commit them (`build/` is gitignored).
+- A device on 1.13.x that updates over the air to 1.14.0 comes up with `NO KEY` and sends nothing until you give it a key over USB, so move devices to 1.14.0 by USB.
 
 The full technical description is in the README under "Releasing firmware (OTA)".
 
@@ -403,7 +409,10 @@ Once a week or so:
 | `COOLDOWN` | Same student scanned within 60 seconds | Nothing; the first scan counted. |
 | `NO MATCH` | Finger isn't enrolled on this device | Enroll it, or the student is at the wrong device. |
 | `NOT MAPPED` | The finger is on the sensor but the device doesn't know whose it is | Delete and re-enroll that student's finger. If several do this, Clear all and re-enroll the class. |
-| `AUTH FAIL` | The device secret doesn't match the server | Reflash the device over USB with the correct `secrets.h`. Scans are kept meanwhile. |
+| `NOT LOGGED` + `Wrong device` | The student is enrolled on another class's device (for example after promotion) | Enroll the student on their own class's device. |
+| `NOT LOGGED` + `Clock wrong` / `Too old` | The scan's time is far from the server's | Check the clock on the idle screen and the coin cell; it resyncs once online. |
+| `NO KEY` | The device has no key yet (newly flashed, or `CLEARKEY`) | Give it one: Devices page → key button → **Set up key…**, then `SETKEY` over USB ([section 7](#7-first-boot-and-device-setup), step 6). Scans are kept meanwhile. |
+| `AUTH FAIL` | The server doesn't accept the device's key (a newer key was made on the Devices page, or it was removed) | Set up a new key and enter it with `SETKEY` over USB. Scans are kept meanwhile. |
 | `NO CLASS` | No class name set | Master finger twice → setup page → enter the class name. |
 | `NO SENSOR` | The fingerprint sensor isn't answering | Check its cable and connector. |
 | `OTA UPDATE` | Installing new firmware | Don't unplug it. |
@@ -438,15 +447,16 @@ Once a week or so:
 
 | Secret | Where it lives | If it leaks |
 |---|---|---|
-| Device secret | `secrets.h` on your computer, inside every device's firmware, and `DEVICE_SHARED_SECRET` in Supabase | Anyone with it could post fake attendance. Change both, then reflash **every** device over USB (devices with the old secret can't download the update either). |
+| Device key | Each device's own memory (one key per device); Supabase stores only its fingerprint hash | Someone could post attendance as that one device, for that class's students only. On the Devices page, **Replace key…** for that device and `SETKEY` the new one; the old key stops working at once. |
+| Old shared device secret | `DEVICE_SHARED_SECRET` in Supabase, `secrets.h` and builds of firmware 1.13.x | Works only for devices without their own key. Delete `DEVICE_SHARED_SECRET` once every device runs 1.14.0 with a key. |
 | Service-role key | Vercel environment variables, your local `.env.local` | Full database access. Roll it in Supabase (Project Settings → API) and update Vercel. |
 | Cron secret | `CRON_SECRET` edge secret and the Vault entry `cron_secret` | Someone could trigger absent marking early. Change both together. |
 | Master fingers | On each device | Whoever holds one can open that device's setup page. Delete a master with **Del. master** when its holder leaves. |
-| Firmware builds | The private `firmware` bucket | Same as the device secret: builds contain it. Never publish or commit them. |
+| Firmware builds | The private `firmware` bucket | 1.14.0 and later hold no secret. Older builds hold the old shared secret: keep them private, and delete them once the shared secret is gone. |
 
 Other habits:
 
-- Keep `secrets.h` and `.env.local` out of Git (both are gitignored) and out of chat messages and screenshots.
+- Keep device keys and `.env.local` out of Git (`.env.local` is gitignored) and out of chat messages and screenshots. Device keys belong only in each device and, for the bench device, a password manager.
 - Serial Monitor output during an update shows a download link that works for 10 minutes; don't paste it publicly.
 - Give people the lowest role that does their job: teachers for teachers, admin for office staff, super admin only for whoever manages devices and accounts.
 

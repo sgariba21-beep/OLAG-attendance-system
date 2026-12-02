@@ -171,6 +171,10 @@ One entry per classroom device, grouped by form.
   - Attendance taken on the device by students who have since **moved to another class** (promotion) is kept; those records just show no class.
   - To keep a class's students and their history, move them to another class on the **Students** page before deleting the device.
   - Fingerprints stay on the physical device's sensor. If it will be reused, send it a **Clear all** from **Enrollment** before deleting it.
+- **Key** (key button) gives a device its own key, which it uses to talk to the server. Grey = no key yet; green = it has one (hover to see its fingerprint). The header counts devices with their own key.
+  - **Set up key…** creates a key and shows it **once**, as a line starting `SETKEY`. Type it into the device over USB (Serial Monitor, 115200 baud, line ending **Newline**); the device answers with a fingerprint that must match the page. Whoever maintains the devices does this; the setup guide has the steps.
+  - **The key takes effect immediately.** Until it's entered on the device, that device's scans wait on it (`NO KEY` or `AUTH FAIL`), so only set up a key when you're at the device with a laptop and cable, and only for firmware 1.14.0 or newer.
+  - **Replace key…** makes a new one (the old one stops working at once): use it if a device may have been tampered with. **Remove key…** takes it away.
 
 **Renaming a device has knock-on effects.** The physical device and teachers' accounts both refer to the class by name. After a rename:
 
@@ -345,6 +349,8 @@ The student places a finger on the sensor once when they arrive.
 | `NO MATCH` | That finger isn't enrolled on this device |
 | `NOT LOGGED` + `Weekend` / `Holiday` / `Before term` / `After term` | Not a school day for the system |
 | `NOT LOGGED` + `Not on roster` | Unknown School ID, or the student is inactive |
+| `NOT LOGGED` + `Wrong device` | The student is enrolled on another class's device; enroll them on their own class's device |
+| `NOT LOGGED` + `Clock wrong` / `Too old` | The device's clock is far off; tell whoever maintains the devices |
 
 The display turns off after 2 minutes; any finger wakes it.
 
@@ -371,7 +377,8 @@ The setup page closes by itself after 5 minutes with nobody connected.
 | Screen | Do this |
 |---|---|
 | `Offline` / `No server` | Check the Wi-Fi and internet. Scans are being saved. |
-| `AUTH FAIL` | The device needs reflashing; tell whoever maintains the devices. |
+| `NO KEY` | The device has no key yet. Whoever maintains the devices gives it one over USB (Devices page → key button). Scans are being saved. |
+| `AUTH FAIL` | The server doesn't accept the device's key (a new key was made, or it was removed). It needs its current key entered over USB. Scans are being saved. |
 | `NO CLASS` | Open the setup page and enter the class name. |
 | `NO SENSOR` | The sensor cable is loose; tell whoever maintains the devices. |
 | `OTA UPDATE` | Installing an update. Don't unplug it. |

@@ -5,19 +5,22 @@
 #
 #   bash backend/scripts/check-firmware-latest.sh [system_type] [current_version]
 #
-# Reads DEVICE_SECRET from firmware/ClassAttendance_Current_RTC/secrets.h and
-# sends it only to the Supabase function, as a device does. It prints neither
-# the secret nor the signed download URL.
+# Authenticates like a device, with a device key (firmware >= 1.14.0 has no
+# compiled-in secret). Keep the key of one bench device for this: give it in
+# OLAG_DEVICE_KEY, or type it at the prompt (not echoed). It goes only to the
+# Supabase function, as a device sends it. The script prints neither the key
+# nor the signed download URL.
 set -u
 
-HERE="$(cd "$(dirname "$0")" && pwd)"
-SECRETS="$HERE/../../firmware/ClassAttendance_Current_RTC/secrets.h"
 URL="https://tvlbcknirasvtwkikkpf.supabase.co/functions/v1/firmware-latest"
 SYSTEM_TYPE="${1:-OLAG}"
 VERSION="${2:-0.0.0}"
 
-SECRET=$(sed -nE 's/^#define DEVICE_SECRET "(.*)"/\1/p' "$SECRETS" 2>/dev/null)
-[ -n "$SECRET" ] || { echo "No DEVICE_SECRET in $SECRETS"; exit 1; }
+SECRET="${OLAG_DEVICE_KEY:-}"
+if [ -z "$SECRET" ]; then
+  read -rsp "Device key (64 hex characters, not shown): " SECRET; echo
+fi
+[ -n "$SECRET" ] || { echo "No device key given."; exit 1; }
 
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 
@@ -27,7 +30,7 @@ code=$(curl -s -o "$TMP/answer.json" -w '%{http_code}' -X POST \
 echo "firmware-latest -> HTTP $code"
 case "$code" in
   200) ;;
-  401) echo "The server rejected this secrets.h. It must match DEVICE_SHARED_SECRET."; exit 1 ;;
+  401) echo "The server rejected this key. Use the current key of a device on the Devices page."; exit 1 ;;
   *)   cat "$TMP/answer.json"; echo; exit 1 ;;
 esac
 

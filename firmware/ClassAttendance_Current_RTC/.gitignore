@@ -1,3 +1,4 @@
+# Old local copies only: firmware before 1.14.0 compiled a shared secret in from secrets.h.
 secrets.h
-# Export Compiled Binary writes here; every build has DEVICE_SECRET compiled in.
+# Export Compiled Binary writes here. Builds before 1.14.0 hold the old shared secret.
 build/

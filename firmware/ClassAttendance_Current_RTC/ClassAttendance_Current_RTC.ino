@@ -11,10 +11,15 @@
 // Central Apps Script endpoint (single router web app)
 const char* SUPABASE_URL = "https://tvlbcknirasvtwkikkpf.supabase.co/functions/v1/log-attendance";
 
-// Shared secret sent on every request to Supabase edge functions as X-Device-Secret.
-// Must match DEVICE_SHARED_SECRET in supabase/functions/.env (local) or supabase secrets (prod).
-// Defined in the gitignored secrets.h (see secrets.example.h for the template).
-#include "secrets.h"
+// Each device authenticates with its OWN key, sent as x-device-secret. It is
+// stored in this device's NVS, never compiled in: a build carries no secret,
+// and a key read out of one device can't speak for any other class. Set it
+// once over USB serial (115200 baud, line ending Newline) with the line the
+// dashboard's Devices page shows:
+//   SETKEY <64 hex characters>
+// KEYINFO prints its fingerprint, CLEARKEY removes it. Until a key is set the
+// device scans and queues as usual but sends nothing (screen: NO KEY).
+// See handleSerialCommands() and backend/supabase/functions/_shared/auth.ts.
 
 // Supabase enrollment edge functions
 const char* ENROLL_GET_URL = "https://tvlbcknirasvtwkikkpf.supabase.co/functions/v1/get-enrollment-job";
@@ -27,7 +32,7 @@ String CLASS_ID   = "";
 String CLASS_NAME = "";
 
 /* ========= OTA CONFIG ========= */
-#define FIRMWARE_VERSION     "1.13.5"        // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash. 1.6.0: deleting one finger deletes THAT finger's slot. 1.7.0: won't enroll over an occupied sensor slot unless approved. 1.8.0: server-reachability + heap watchdog. 1.9.0: OTA never downgrades; boot check jittered. 1.10.0: OLED -- boot splash + idle clock screen. 1.11.0: OLED scan cards with the server's verdict. 1.12.0: OLED enrollment, master-confirm and setup-portal screens. 1.13.0: OLED status screens -- offline banner, OTA progress, NO SENSOR / AUTH FAIL / NO CLASS. 1.13.1: portal can't hang on a lock held by a suspended task. 1.13.2: OTA from the private Supabase `firmware` bucket via firmware-latest (GitHub releases of the private repo were unreachable); certs.h trusts Google's roots, not just the WE1 intermediate. 1.13.3: OTA test build, no code change. 1.13.4: setup portal has a Show/Hide button on the WiFi password; the OTA check runs once the device is online, so one that boots offline checks when it connects, and an unanswered check is retried; the random wait is 0-30 s before a download instead of 0-120 s before every check)
+#define FIRMWARE_VERSION     "1.14.0"        // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash. 1.6.0: deleting one finger deletes THAT finger's slot. 1.7.0: won't enroll over an occupied sensor slot unless approved. 1.8.0: server-reachability + heap watchdog. 1.9.0: OTA never downgrades; boot check jittered. 1.10.0: OLED -- boot splash + idle clock screen. 1.11.0: OLED scan cards with the server's verdict. 1.12.0: OLED enrollment, master-confirm and setup-portal screens. 1.13.0: OLED status screens -- offline banner, OTA progress, NO SENSOR / AUTH FAIL / NO CLASS. 1.13.1: portal can't hang on a lock held by a suspended task. 1.13.2: OTA from the private Supabase `firmware` bucket via firmware-latest (GitHub releases of the private repo were unreachable); certs.h trusts Google's roots, not just the WE1 intermediate. 1.13.3: OTA test build, no code change. 1.13.4: setup portal has a Show/Hide button on the WiFi password; the OTA check runs once the device is online, so one that boots offline checks when it connects, and an unanswered check is retried; the random wait is 0-30 s before a download instead of 0-120 s before every check. 1.14.0: no secret compiled in -- each device has its own key in NVS, set over USB serial with SETKEY (KEYINFO, CLEARKEY); NO KEY screen; scan verdicts for wrong_device / clock_ahead / too_old)
 #define FIRMWARE_LATEST_URL  "https://tvlbcknirasvtwkikkpf.supabase.co/functions/v1/firmware-latest"
 #define OTA_SETTLE_MS          10000UL              // online this long before the check: lets the reconnect flush and enrollment poll take their TLS sessions first
 #define OTA_RETRY_MS           (5UL * 60UL * 1000UL) // a check that got no answer is retried this often while online (and at once on coming back online)
@@ -114,6 +119,8 @@ String CLASS_NAME = "";
 #include "esp_task_wdt.h"
 #include <Update.h>
 #include <ArduinoJson.h>  // v7.x (the elastic JsonDocument API; v6 won't compile)
+#include <Preferences.h>  // NVS: the device key
+#include "mbedtls/sha256.h"  // key fingerprint
 #include "certs.h"
 
 /* FreeRTOS primitives */
@@ -244,9 +251,77 @@ long droppedRecordCount = 0;
 
 /* Tier 2 (blocked): a setup problem that stops part of normal work. One at a
    time, by priority; NetworkTask re-evaluates it every loop. */
-enum BlockedReason { BLOCKED_NONE, BLOCKED_NO_SENSOR, BLOCKED_AUTH, BLOCKED_NO_CLASS };
+enum BlockedReason { BLOCKED_NONE, BLOCKED_NO_SENSOR, BLOCKED_NO_KEY, BLOCKED_AUTH, BLOCKED_NO_CLASS };
 BlockedReason currentBlockedReason = BLOCKED_NONE;  // NetworkTask only
 bool          sensorMissing        = false;          // set once in setupFingerprint()
+
+/* This device's key (x-device-secret): 64 lowercase hex characters from the
+   dashboard, kept in NVS namespace "auth", key "key". Empty = not set yet.
+   postJSONToUrl reads it on both cores; only loop() writes it (SETKEY /
+   CLEARKEY), so readers take a copy under keyMux. */
+#define DEVICE_KEY_LEN 64
+#define KEY_NVS_NAMESPACE "auth"
+#define KEY_NVS_NAME      "key"
+portMUX_TYPE keyMux = portMUX_INITIALIZER_UNLOCKED;
+char deviceKey[DEVICE_KEY_LEN + 1] = "";
+
+void copyDeviceKey(char out[DEVICE_KEY_LEN + 1]) {
+  taskENTER_CRITICAL(&keyMux);
+  memcpy(out, deviceKey, DEVICE_KEY_LEN + 1);
+  taskEXIT_CRITICAL(&keyMux);
+}
+
+bool hasDeviceKey() {
+  taskENTER_CRITICAL(&keyMux);
+  const bool has = deviceKey[0] != '\0';
+  taskEXIT_CRITICAL(&keyMux);
+  return has;
+}
+
+void setDeviceKey(const char *key) {  // "" clears it
+  taskENTER_CRITICAL(&keyMux);
+  strncpy(deviceKey, key, DEVICE_KEY_LEN);
+  deviceKey[DEVICE_KEY_LEN] = '\0';
+  taskEXIT_CRITICAL(&keyMux);
+}
+
+/* First 8 hex characters of SHA-256(key): the fingerprint the dashboard shows
+   for this key. Not secret -- the hash can't be turned back into the key. */
+String keyFingerprint(const char *key) {
+  uint8_t digest[32];
+  mbedtls_sha256((const unsigned char *)key, strlen(key), digest, 0);
+  char hex[9];
+  for (int i = 0; i < 4; i++) snprintf(hex + 2 * i, 3, "%02x", digest[i]);
+  return String(hex);
+}
+
+/* Exactly DEVICE_KEY_LEN lowercase hex characters? */
+bool isDeviceKey(const String &s) {
+  if (s.length() != DEVICE_KEY_LEN) return false;
+  for (size_t i = 0; i < s.length(); i++) {
+    const char c = s[i];
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+  }
+  return true;
+}
+
+/* Boot: load the key from NVS (read-only open; a missing namespace just means
+   no key has been set). A malformed value is ignored, not sent. */
+void loadDeviceKey() {
+  Preferences prefs;
+  if (!prefs.begin(KEY_NVS_NAMESPACE, true)) {
+    Serial.println("Device key: not set (SETKEY over USB serial)");
+    return;
+  }
+  String k = prefs.getString(KEY_NVS_NAME, "");
+  prefs.end();
+  if (isDeviceKey(k)) {
+    setDeviceKey(k.c_str());
+    Serial.println("Device key: set, fingerprint " + keyFingerprint(k.c_str()));
+  } else {
+    Serial.println("Device key: not set (SETKEY over USB serial)");
+  }
+}
 
 /* The scan FingerprintTask is waiting on a verdict for (Core 1 only). */
 String        pendingScanId         = "";
@@ -784,6 +859,14 @@ void clearAllFidMap() {
 bool postJSONToUrl(const String &jsonPayload, const char* targetUrl, int &outHttpCode, String &outBody) {
   if (WiFi.status() != WL_CONNECTED) { outHttpCode = -1; outBody = "WiFi not connected"; return false; }
 
+  // No key yet: there's nothing to authenticate with, so don't ask (every
+  // call would be a 401). Not counted by markPostResult either -- the server
+  // isn't unreachable, and the watchdog would reboot the device over it.
+  // Callers treat -3 like a network error and keep their payloads queued.
+  char key[DEVICE_KEY_LEN + 1];
+  copyDeviceKey(key);
+  if (key[0] == '\0') { outHttpCode = -3; outBody = "No device key (SETKEY)"; return false; }
+
   for (int attempt = 1; attempt <= POST_MAX_RETRIES; ++attempt) {
     WiFiClientSecure client;
     client.setCACert(ROOT_CA_BUNDLE);
@@ -797,7 +880,7 @@ bool postJSONToUrl(const String &jsonPayload, const char* targetUrl, int &outHtt
     }
     http.addHeader("Content-Type", "application/json");
     // Authenticate with the edge functions — every device-facing function checks this header.
-    http.addHeader("x-device-secret", DEVICE_SECRET);
+    http.addHeader("x-device-secret", key);
     int code = http.POST(jsonPayload);
     outHttpCode = code;
     if (code > 0) {
@@ -846,7 +929,7 @@ portMUX_TYPE  netHealthMux         = portMUX_INITIALIZER_UNLOCKED;
 bool          serverReachable      = true;
 int           consecutivePostFails = 0;
 unsigned long lastPostOkMs         = 0;   // last time the server answered at all (any 2xx/4xx)
-bool          serverAuthRejected   = false;  // last answer was 401: DEVICE_SECRET doesn't match
+bool          serverAuthRejected   = false;  // last answer was 401: the server doesn't accept this device's key
 
 void markPostResult(bool answered, int httpCode) {
   if (WiFi.status() != WL_CONNECTED) return;
@@ -936,11 +1019,14 @@ void setBlockedReason(BlockedReason reason) {
   switch (reason) {
     case BLOCKED_NONE:      clearDisplayState(TIER_BLOCKED); break;
     case BLOCKED_NO_SENSOR: postDisplayState(TIER_BLOCKED, 0, "NO SENSOR", "Fingerprint sensor", "not found"); break;
-    // 401 from the server: this device's DEVICE_SECRET doesn't match the
-    // project's (e.g. flashed before a secret rotation). Scans keep queueing
-    // and go through once it's reflashed -- but without this screen the
-    // device just looks "Online" while nothing reaches the dashboard.
-    case BLOCKED_AUTH:      postDisplayState(TIER_BLOCKED, 0, "AUTH FAIL", "Server rejects key", "Reflash device"); break;
+    // No key in NVS yet (a fresh flash): nothing is sent. Scans keep
+    // queueing and go through once SETKEY is done over USB.
+    case BLOCKED_NO_KEY:    postDisplayState(TIER_BLOCKED, 0, "NO KEY", "Set it over USB:", "SETKEY (Devices pg)"); break;
+    // 401 from the server: it doesn't accept this device's key (a new key was
+    // made on the Devices page, or this one was removed). Scans keep queueing
+    // and go through once the current key is entered -- but without this
+    // screen the device just looks "Online" while nothing reaches the dashboard.
+    case BLOCKED_AUTH:      postDisplayState(TIER_BLOCKED, 0, "AUTH FAIL", "Server rejects key", "SETKEY again (USB)"); break;
     // No class name: the device can't fetch enrollment jobs (it's looked up
     // by class). Scanning still works.
     case BLOCKED_NO_CLASS:  postDisplayState(TIER_BLOCKED, 0, "NO CLASS", "Set it in setup:", "master finger x2"); break;
@@ -1075,7 +1161,13 @@ void postScanVerdict(const String &entryPayload, bool ok, int httpCode, const St
     }
   } else {
     headline = "NOT LOGGED";
-    reason = (httpCode == 404) ? "Not on roster" : "Rejected";
+    // 422 codes from log-attendance (see _shared/auth.ts): a scan for a
+    // student enrolled on another device, or a clock far off the server's.
+    reason = (httpCode == 404)         ? "Not on roster"
+           : code == "wrong_device"    ? "Wrong device"
+           : code == "clock_ahead"     ? "Clock wrong"
+           : code == "too_old"         ? "Too old"
+           :                             "Rejected";
   }
 
   xSemaphoreTake(displayMutex, portMAX_DELAY);
@@ -1975,9 +2067,9 @@ bool checkAndApplyOTA() {
   // === Scope 1: ask the server — freed completely before download begins ===
   // firmware-latest names the newest <SYSTEM_TYPE>-v<version>.bin in the
   // private `firmware` Storage bucket and hands back a short-lived signed URL
-  // for it. Builds carry DEVICE_SECRET, so they can't sit anywhere public;
-  // the function checks x-device-secret (postJSONToUrl sends it) like the
-  // other device functions.
+  // for it. The function checks x-device-secret (postJSONToUrl sends this
+  // device's key) like the other device functions; without a key there is
+  // no check at all (-3, asked again later).
   {
     JsonDocument req;
     req["system_type"] = SYSTEM_TYPE;
@@ -1989,8 +2081,8 @@ bool checkAndApplyOTA() {
     String body;
     if (!postJSONToUrl(reqBody, FIRMWARE_LATEST_URL, code, body)) {
       Serial.printf("OTA: firmware-latest returned %d\n", code);
-      // Any other 4xx (401: this build's DEVICE_SECRET is wrong) will get
-      // the same answer again; asking again only helps when there wasn't one.
+      // Any other 4xx (401: the server doesn't accept this device's key) will
+      // get the same answer again; asking again only helps when there wasn't one.
       return code > 0 && code < 500 && code != 429;
     }
 
@@ -2168,6 +2260,7 @@ void updateStatusScreens() {
   const bool authRejected = serverAuthRejected;
   taskEXIT_CRITICAL(&netHealthMux);
   setBlockedReason(sensorMissing              ? BLOCKED_NO_SENSOR
+                   : !hasDeviceKey()          ? BLOCKED_NO_KEY
                    : authRejected             ? BLOCKED_AUTH
                    : CLASS_NAME.length() == 0 ? BLOCKED_NO_CLASS
                    :                            BLOCKED_NONE);
@@ -2532,12 +2625,15 @@ void FingerprintTask(void *pvParameters) {
 
         // Two-phase card: "SCANNED" now, patched with the server's verdict
         // by checkScanVerdict() if it lands within 4 s. When the device
-        // already knows no answer can come (offline / server unreachable),
-        // say "SAVED" instead of promising a confirmation.
+        // already knows no answer can come (offline / server unreachable /
+        // no device key yet), say "SAVED" instead of promising a confirmation.
         String cardName = resolveScanCardName(studentName, studentId);
         bool reachable = true; int fails = 0; unsigned long lastOk = 0;
         getNetHealth(reachable, fails, lastOk);
-        if (WiFi.status() == WL_CONNECTED && reachable) {
+        if (!hasDeviceKey()) {
+          pendingScanId = "";
+          postDisplayState(TIER_INTERACTION, 1500, "SAVED", cardName, "No key");
+        } else if (WiFi.status() == WL_CONNECTED && reachable) {
           pendingScanId = scanId;
           pendingScanName = cardName;
           pendingScanStartMs = millis();
@@ -2643,6 +2739,7 @@ void setup() {
   }
 
   if (!initFS()) Serial.println("SPIFFS failed");
+  loadDeviceKey();         // before any task sends anything
   recoverInflightQueue();  // merge a flush interrupted by a power cut back into the queue
   seedQueueDepthFromDisk();
 
@@ -2726,7 +2823,79 @@ void setup() {
    coming back online. Runs on loopTask, not NetworkTask, so scans keep
    flowing while a build downloads; the sensor and tasks are already up, so
    the OTA screen and LED work. */
+/* USB serial commands (115200 baud, line ending Newline). loop() checks for
+   them every second.
+     SETKEY <64 hex>  store this device's key (the line the dashboard's Devices
+                      page shows when it creates one)
+     KEYINFO          whether a key is set, and its fingerprint
+     CLEARKEY         remove the key (the device then sends nothing)
+   The key itself is never printed, only its fingerprint. A wrong key isn't
+   detectable here: the server answers 401 and the screen says AUTH FAIL. */
+void handleSerialCommands() {
+  static String line;
+  while (Serial.available() > 0) {
+    const char c = (char)Serial.read();
+    if (c == '\r') continue;
+    if (c != '\n') {
+      if (line.length() < 120) line += c;  // a line can't grow without bound
+      continue;
+    }
+    String cmd = line;
+    line = "";
+    cmd.trim();
+    if (cmd.length() == 0) continue;
+    String word = cmd;
+    const int space = word.indexOf(' ');
+    if (space >= 0) word = word.substring(0, space);
+    word.toUpperCase();
+
+    if (word == "SETKEY") {
+      String key = space >= 0 ? cmd.substring(space + 1) : "";
+      key.trim();
+      key.toLowerCase();
+      if (!isDeviceKey(key)) {
+        Serial.println("SETKEY: expected 64 hex characters. Copy the whole line from the Devices page.");
+        continue;
+      }
+      Preferences prefs;
+      const bool saved = prefs.begin(KEY_NVS_NAMESPACE, false) &&
+                         prefs.putString(KEY_NVS_NAME, key) == key.length();
+      prefs.end();
+      if (!saved) {
+        Serial.println("SETKEY: could not save the key (NVS error). Nothing changed.");
+        continue;
+      }
+      setDeviceKey(key.c_str());
+      // A 401 for the previous key says nothing about this one. Wake
+      // NetworkTask so the screen updates and queued scans go now.
+      taskENTER_CRITICAL(&netHealthMux);
+      serverAuthRejected = false;
+      taskEXIT_CRITICAL(&netHealthMux);
+      if (memQueueSem) xSemaphoreGive(memQueueSem);
+      Serial.println("Key saved. Fingerprint: " + keyFingerprint(key.c_str()));
+    } else if (word == "KEYINFO") {
+      char key[DEVICE_KEY_LEN + 1];
+      copyDeviceKey(key);
+      if (key[0] == '\0') Serial.println("Device key: not set");
+      else                Serial.println("Device key: set, fingerprint " + keyFingerprint(key));
+    } else if (word == "CLEARKEY") {
+      Preferences prefs;
+      if (prefs.begin(KEY_NVS_NAMESPACE, false)) {
+        prefs.remove(KEY_NVS_NAME);
+        prefs.end();
+      }
+      setDeviceKey("");
+      if (memQueueSem) xSemaphoreGive(memQueueSem);
+      Serial.println("Key removed. The device sends nothing until SETKEY.");
+    } else {
+      Serial.println("Commands: SETKEY <key>, KEYINFO, CLEARKEY");
+    }
+  }
+}
+
 void loop() {
+  handleSerialCommands();
+
   static bool          otaSettled  = false;  // firmware-latest answered this boot
   static bool          wasOnline   = false;
   static unsigned long onlineSince = 0;

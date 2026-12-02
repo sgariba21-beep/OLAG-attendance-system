@@ -107,6 +107,6 @@ Tips for a good scan:
 
 The screen goes dark after 2 minutes of no use. Touching the sensor wakes it.
 
-**Report these to an admin or super admin:** `Offline` or `No server` for more than a short while, `AUTH FAIL`, `NO SENSOR`, `NO CLASS`, a blank screen, or a device that's been unplugged or damaged.
+**Report these to an admin or super admin:** `Offline` or `No server` for more than a short while, `NO KEY`, `AUTH FAIL`, `NO SENSOR`, `NO CLASS`, `NOT LOGGED` with `Wrong device` or `Clock wrong`, a blank screen, or a device that's been unplugged or damaged.
 
 **Don't unplug a device that shows `OTA UPDATE`.** It's installing an update and restarts by itself.
