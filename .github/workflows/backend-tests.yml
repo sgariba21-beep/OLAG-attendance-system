@@ -1,5 +1,5 @@
 # Runs the device edge functions against a throwaway local Supabase stack on
-# GitHub's runner and checks per-device keys / shared-secret rules
+# GitHub's runner and checks the per-device key rules
 # (backend/scripts/test-device-auth.sh). Never touches the cloud project:
 # every secret here is generated for the run and thrown away with it.
 name: Backend tests
@@ -35,6 +35,8 @@ jobs:
       - name: Generate throwaway function secrets
         run: |
           {
+            # No longer used by the functions (removed 2026-12-02). Set anyway,
+            # so the tests prove a leftover value opens nothing.
             echo "DEVICE_SHARED_SECRET=$(openssl rand -hex 32)"
             echo "CRON_SECRET=$(openssl rand -hex 32)"
           } > supabase/functions/.env

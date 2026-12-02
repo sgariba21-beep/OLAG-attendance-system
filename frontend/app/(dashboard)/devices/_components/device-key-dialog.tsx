@@ -20,7 +20,7 @@ type Props = {
  * status         what the device uses now
  *   → confirm    before creating: the device will refuse scans until SETKEY
  *   → created    the key, shown this once, as a ready SETKEY line
- *   → remove     back to the shared secret
+ *   → remove     take the key away (the device can send nothing)
  */
 type Step =
   | { kind: 'status' }
@@ -90,8 +90,8 @@ export function DeviceKeyDialog({ device, onClose }: Props) {
               <DialogTitle>{label}: device key</DialogTitle>
               <DialogDescription>
                 {hasKey
-                  ? 'This device has its own key. The shared secret no longer works for it.'
-                  : 'This device still uses the shared secret that every device was built with.'}
+                  ? 'This device has its own key.'
+                  : 'This device has no key yet. Until it gets one, it records scans but can’t send them.'}
               </DialogDescription>
             </DialogHeader>
             {hasKey && (
@@ -198,8 +198,8 @@ export function DeviceKeyDialog({ device, onClose }: Props) {
             <DialogHeader>
               <DialogTitle>Remove the key for {label}?</DialogTitle>
               <DialogDescription>
-                The device goes back to the shared secret. That only works while the shared secret is still
-                switched on for the school; after the switch-over, a device without a key can&apos;t log anything.
+                The device can&apos;t send anything until it gets a new key: its scans wait on it. Use this for a
+                device that&apos;s being retired, or if its key may have been copied (then set up a new one).
               </DialogDescription>
             </DialogHeader>
             <p className="text-sm text-muted-foreground">

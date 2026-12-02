@@ -17,9 +17,9 @@ Deno.serve(async (req: Request) => {
       return json({ error: "Method not allowed" }, 405);
     }
 
-    // Authenticate the device: its own key, or the shared secret. See _shared/auth.ts.
-    const auth = await authenticateDevice(req, supabase);
-    if (!auth) {
+    // Authenticate the device by its own key. See _shared/auth.ts.
+    const device = await authenticateDevice(req, supabase);
+    if (!device) {
       return json({ error: "Unauthorized" }, 401);
     }
 
@@ -53,7 +53,7 @@ Deno.serve(async (req: Request) => {
 
     const { data: job, error: jobLookupError } = await supabase
       .from("enrollment_jobs")
-      .select("command, device_id, status, student_id, finger_slot, device:device_id(secret_hash)")
+      .select("command, device_id, status, student_id, finger_slot")
       .eq("id", id)
       .maybeSingle();
 
@@ -61,17 +61,10 @@ Deno.serve(async (req: Request) => {
       return serverError("job lookup", jobLookupError);
     }
 
-    // The job must belong to the caller. With its own key, a device may only
-    // report its own jobs; under the shared secret, only jobs of a device that
-    // has no key yet. Anything else reads as "no such job" (404 is final for
-    // the firmware, so it won't keep retrying it).
-    if (!job) {
-      return json({ error: "Job not found" }, 404);
-    }
-    const jobDeviceHasKey = Boolean(
-      (job.device as unknown as { secret_hash: string | null } | null)?.secret_hash,
-    );
-    if (auth.kind === "device" ? job.device_id !== auth.device.id : jobDeviceHasKey) {
+    // The job must belong to the calling device. Another device's job reads
+    // as "no such job" (404 is final for the firmware, so it won't keep
+    // retrying it).
+    if (!job || job.device_id !== device.id) {
       return json({ error: "Job not found" }, 404);
     }
 

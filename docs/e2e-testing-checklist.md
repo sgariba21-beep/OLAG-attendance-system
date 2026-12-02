@@ -145,7 +145,7 @@ until re-tested.
 | # | Step | Expected Result | Pass / Fail |
 |---|---|---|---|
 | 10.1 | Check enabled extensions on the cloud project | `pg_cron` and `pg_net` both enabled (Dashboard → Database → Extensions) | ☐ Pass ☐ Fail |
-| 10.2 | Check edge function secrets | `CRON_SECRET` present (Dashboard → Edge Functions → Secrets, digest only). `DEVICE_SHARED_SECRET` present only while a device still runs 1.13.x; absent once every device runs 1.14.0 with its own key | ☐ Pass ☐ Fail |
+| 10.2 | Check edge function secrets | `CRON_SECRET` present (Dashboard → Edge Functions → Secrets, digest only). `SCAN_TIME_WINDOW_ENFORCE` present. `DEVICE_SHARED_SECRET` **absent** (deleted 2026-12-02; every device runs 1.14.0 with its own key) | ☐ Pass ☐ Fail |
 | 10.3 | Check Vault secrets backing the cron job | `select name from vault.secrets where name in ('supabase_project_url','cron_secret');` returns both | ☐ Pass ☐ Fail |
 | 10.4 | Check all 5 edge functions are deployed | `log-attendance`, `get-enrollment-job`, `update-enrollment-job`, `mark-absent`, `firmware-latest` all present in Dashboard → Edge Functions | ☐ Pass ☐ Fail |
 | 10.5 | Check frontend reads cloud env | `NEXT_PUBLIC_SUPABASE_URL` on Vercel points at `https://tvlbcknirasvtwkikkpf.supabase.co`, not localhost | ☐ Pass ☐ Fail |

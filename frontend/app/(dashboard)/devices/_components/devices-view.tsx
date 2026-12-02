@@ -76,7 +76,7 @@ export function DevicesView({ devices }: Props) {
                       <div className="flex items-center gap-1 shrink-0">
                         <button
                           onClick={() => setKeyTarget(d)}
-                          title={d.keyFingerprint ? `Own key (${d.keyFingerprint})` : 'Shared secret: set up a key'}
+                          title={d.keyFingerprint ? `Own key (${d.keyFingerprint})` : 'No key yet: set up a key'}
                           className={d.keyFingerprint
                             ? 'text-success-foreground hover:text-foreground transition-colors p-0.5'
                             : 'text-muted-foreground/50 hover:text-foreground transition-colors p-0.5'}

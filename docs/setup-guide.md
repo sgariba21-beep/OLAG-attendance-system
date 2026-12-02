@@ -103,8 +103,8 @@ All of this is already set up and running. This section is what you need to look
 
 - **Edge functions** (Supabase dashboard → Edge Functions): `log-attendance`, `get-enrollment-job`, `update-enrollment-job`, `mark-absent`, `firmware-latest`. All five must be deployed with **JWT verification off** (`verify_jwt = false`), because devices and the timer don't send a login token. If one is redeployed with the default setting, every device call to it fails with 401.
 - **Edge function secrets** (Edge Functions → Secrets):
-  - `DEVICE_SHARED_SECRET` — the old shared device secret, only for devices still on firmware 1.13.x (they had it compiled in). Firmware 1.14.0 uses each device's own key instead. **Delete this secret once every device runs 1.14.0 with its key**; after that it can't be used by anyone.
-  - `SCAN_TIME_WINDOW_ENFORCE` — optional. Set to `true` to refuse scans timed more than 10 minutes ahead of the server or more than 8 days old. Unset, those are only logged.
+  - `SCAN_TIME_WINDOW_ENFORCE` = `true` — refuses scans timed more than 10 minutes ahead of the server or more than 8 days old (the device shows `Clock wrong` / `Too old`). Delete it to only log those instead.
+  - There is **no** device secret here: each device has its own key, made on the Devices page. (`DEVICE_SHARED_SECRET`, used by firmware 1.13.x and older, was deleted on 2026-12-02; don't add it back.)
   - `CRON_SECRET` — checked by `mark-absent`.
 - **Vault** holds `cron_secret` (the same value as `CRON_SECRET`) and `supabase_project_url`, which the 15:00 timer uses.
 - **Storage** has a private bucket, `firmware`, for over-the-air updates.
@@ -329,7 +329,7 @@ Devices on firmware **1.13.2 or later** update themselves. Older firmware needs 
 - Devices check once each time they start, not on a timer. One that stays powered for weeks updates at its next restart (unplug and replug it). If the check couldn't get an answer (internet down), the device asks again when it's back online, or every 5 minutes.
 - **Devices never go back to an older version.** Deleting a bad build doesn't undo anything; upload a fixed build with a higher number.
 - If an update fails, the device keeps its current firmware and tries again at the next start.
-- Builds from 1.14.0 contain no secret; a device's key stays in its own memory through updates. Builds of 1.13.x and older contain the old shared secret: keep those private and never commit them (`build/` is gitignored).
+- Builds from 1.14.0 contain no secret; a device's key stays in its own memory through updates. Builds of 1.13.x and older contain the old shared secret, which no longer works anywhere; delete them from the bucket. Never commit builds (`build/` is gitignored).
 - A device on 1.13.x that updates over the air to 1.14.0 comes up with `NO KEY` and sends nothing until you give it a key over USB, so move devices to 1.14.0 by USB.
 
 The full technical description is in the README under "Releasing firmware (OTA)".
@@ -449,11 +449,10 @@ Once a week or so:
 | Secret | Where it lives | If it leaks |
 |---|---|---|
 | Device key | Each device's own memory (one key per device); Supabase stores only its fingerprint hash | Someone could post attendance as that one device, for that class's students only. On the Devices page, **Replace key…** for that device and `SETKEY` the new one; the old key stops working at once. |
-| Old shared device secret | `DEVICE_SHARED_SECRET` in Supabase, `secrets.h` and builds of firmware 1.13.x | Works only for devices without their own key. Delete `DEVICE_SHARED_SECRET` once every device runs 1.14.0 with a key. |
 | Service-role key | Vercel environment variables, your local `.env.local` | Full database access. Roll it in Supabase (Project Settings → API) and update Vercel. |
 | Cron secret | `CRON_SECRET` edge secret and the Vault entry `cron_secret` | Someone could trigger absent marking early. Change both together. |
 | Master fingers | On each device | Whoever holds one can open that device's setup page. Delete a master with **Del. master** when its holder leaves. |
-| Firmware builds | The private `firmware` bucket | 1.14.0 and later hold no secret. Older builds hold the old shared secret: keep them private, and delete them once the shared secret is gone. |
+| Firmware builds | The private `firmware` bucket | 1.14.0 and later hold no secret. Older builds hold the old shared secret, which was switched off on 2026-12-02: harmless now, but delete them. |
 
 Other habits:
 

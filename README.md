@@ -117,7 +117,7 @@ academic        (id, term, year, status, start_date, end_date)
 students        (id, sid, fullname, form, class, fin1, fin2, status, device_id, created_at)
 
 -- One ESP32 per classroom. secret_hash = SHA-256 of the device's own key
--- (NULL = it still uses the shared secret); the key itself is never stored.
+-- (NULL = no key yet: it can't send anything); the key itself is never stored.
 devices         (id, form, class, secret_hash, secret_set_at)
 
 -- Attendance records (present/absent), written by log-attendance or mark-absent.
@@ -125,7 +125,8 @@ devices         (id, form, class, secret_hash, secret_set_at)
 -- offline scan replaces mark-absent's "absent" placeholder for that day.
 -- date/time = the device's clock; received_at = when the server wrote the row
 -- (NULL before 2026-12); device_id = the STUDENT's device; source_device_id =
--- the device that sent the scan with its own key (NULL = shared secret).
+-- the device that sent the scan (NULL = a mark-absent row, or a scan from
+-- before per-device keys).
 attendance      (id, sid→students, academic_id→academic, device_id→devices, date, time, status, scan_id,
                  received_at, source_device_id→devices)
 
@@ -201,22 +202,21 @@ Additional accounts are created through the `/users` page in the dashboard.
 
 ## Device Authentication
 
-ESP32 devices send an `x-device-secret` header on every call to `log-attendance`, `get-enrollment-job`, `update-enrollment-job` and `firmware-latest`. `backend/supabase/functions/_shared/auth.ts` decides who sent it:
+ESP32 devices send an `x-device-secret` header on every call to `log-attendance`, `get-enrollment-job`, `update-enrollment-job` and `firmware-latest`. The header carries **the device's own key**: 64 hex characters, made on the Devices page (shown once) and stored on the device in NVS with `SETKEY` over USB serial (firmware ≥ 1.14.0). `backend/supabase/functions/_shared/auth.ts` hashes the header with SHA-256 and looks it up in `devices.secret_hash`, so the server knows exactly which device is calling and never stores the key itself. That device may only log its own students (`students.device_id`), fetch and report only its own enrollment jobs, and is recorded as `attendance.source_device_id`. A key read out of one device is therefore useless for any other class, and **Replace key…** on the Devices page kills it at once.
 
-- **The device's own key** (firmware ≥ 1.14.0 keeps it in NVS, set over USB serial with `SETKEY`; the Devices page creates it): the SHA-256 of the header matches `devices.secret_hash`, so the server knows exactly which device is calling. That device may only log its own students (`students.device_id`), fetch and report only its own enrollment jobs, and is recorded as `attendance.source_device_id`.
-- **The shared `DEVICE_SHARED_SECRET`** (what firmware ≤ 1.13.x had compiled in, from a gitignored `secrets.h`; 1.14.0 has no shared secret at all): accepted only for devices that have **no** key yet. Once a device has a key, the shared secret can no longer log its students or touch its jobs. Unsetting the `DEVICE_SHARED_SECRET` edge-function secret switches this path off for good.
+There is **no shared device secret**. Firmware ≤ 1.13.x had one compiled in (`DEVICE_SECRET` from a gitignored `secrets.h`, matched against a `DEVICE_SHARED_SECRET` edge-function secret). It was deleted from the project on 2026-12-02 and its code path removed from the functions; devices on 1.13.x can't connect any more and need 1.14.0 plus a key.
 
-A device whose secret matches neither gets 401s, keeps its scans queued, and shows `AUTH FAIL` (firmware ≥ 1.13) until it's fixed. Comparisons hash both sides and compare in constant time.
+A device whose key matches nothing gets 401s, keeps its scans queued, and shows `AUTH FAIL` until its current key is entered. A device with no key sends nothing and shows `NO KEY`.
 
 `log-attendance` also refuses, with **422** (final for the firmware, which drops the scan and carries on; any other error would stall its whole queue):
 
 | `code` | When |
 |---|---|
-| `wrong_device` | The student belongs to another device (or, under the shared secret, to a device that has its own key). Also what a promoted student gets on their old classroom's device until enrolled on the new one. |
+| `wrong_device` | The student belongs to another device. Also what a promoted student gets on their old classroom's device until enrolled on the new one. |
 | `clock_ahead` | The scan's time is more than 10 minutes ahead of the server. |
 | `too_old` | The scan's time is more than 8 days old (devices drop queued scans after 7). |
 
-The two time checks are only **logged** (`scan_time_window` warnings in the function's logs) until the `SCAN_TIME_WINDOW_ENFORCE` edge-function secret is set to `true`, so the real gap between `date`/`time` and `received_at` can be checked first. Error bodies never carry database messages; the detail goes to the function logs.
+The two time checks are enforced because the `SCAN_TIME_WINDOW_ENFORCE` edge-function secret is `true` (set 2026-12-02). Without it they are only logged, as `scan_time_window` warnings in the function's logs. Either way, every row's `received_at` minus its `date`/`time` shows how late a scan was uploaded. Error bodies never carry database messages; the detail goes to the function logs.
 
 The 15:00 UTC pg_cron job calls `mark-absent` through pg_net with an `x-cron-secret` header (not `Authorization`, which the gateway strips), checked (constant-time) against the `CRON_SECRET` edge-function secret. The cron job reads the secret and the project URL from Vault (`cron_secret`, `supabase_project_url`), so neither is in migration history.
 
@@ -326,7 +326,7 @@ Builds from 1.14.0 carry no secret (each device's key lives in its NVS and survi
 To release a build:
 
 1. Bump `FIRMWARE_VERSION` in `ClassAttendance_Current_RTC.ino`. (Devices only take a **strictly higher** version, so every release needs a new number, even for a one-line fix.)
-2. Arduino IDE → **Sketch → Export Compiled Binary**. Take `build/esp32.esp32.esp32/ClassAttendance_Current_RTC.ino.bin` from the sketch folder — not the `.merged.bin` or `.bootloader.bin` next to it. (`build/` is gitignored; builds before 1.14.0 there hold the old shared secret.)
+2. Arduino IDE → **Sketch → Export Compiled Binary**. Take `build/esp32.esp32.esp32/ClassAttendance_Current_RTC.ino.bin` from the sketch folder — not the `.merged.bin` or `.bootloader.bin` next to it. (`build/` is gitignored.)
 3. Rename it `OLAG-v<version>.bin` (e.g. `OLAG-v1.13.3.bin`) and upload it to the **top level** of the bucket in the Supabase dashboard → Storage → `firmware` (not inside a folder, or it is ignored).
 4. Check it before any device sees it:
 
@@ -360,10 +360,11 @@ Things to know:
 | 5. Flash firmware 1.13.2 over USB — devices on 1.13.1 or older look for updates on GitHub and can't reach them, so this one goes by cable. Later releases go over the air ([Releasing firmware](#releasing-firmware-ota)) | ⏳ Pending — bench-test first ([checklist](docs/firmware-1.13-bench-checklist.md)); then do a first over-the-air release (a rebuilt `OLAG-v1.13.3.bin`) on that one device |
 | 6. Deploy edge function `update-enrollment-job` (`verify_jwt = false`): when a register completes, any other record on that device still naming the slot (a student whose finger was overwritten, or the same student's other finger) is cleared, so two records never claim one slot. Goes with the dashboard's slot autofill, which also stops counting a master whose slot a student's finger overwrote | ✅ Deployed 2026-11-17 (`update-enrollment-job` v3); answers 405/401 as before. Not yet exercised by a real overwrite |
 | 7. Release firmware 1.13.4 over the air: the setup portal gets a **Show/Hide** button on the WiFi password; the OTA check runs once the device is online (a device that boots offline checks when it connects; an unanswered check is retried), with a 0–30 s wait before a download instead of 0–120 s before every check (1.13.3 was the OTA test build) | ⏳ Pending — build and upload `OLAG-v1.13.4.bin` ([Releasing firmware](#releasing-firmware-ota)); bench checks 3.8, 5.3, 5.7, 5.8. Devices on 1.13.3 take it with the old timing (0–120 s, and only if online at boot) |
-| 8. Per-device keys, backend: apply migration `20261202120000_device_keys_and_scan_receipts`, then deploy all five edge functions (they now share `functions/_shared/`; `verify_jwt = false` as before). Devices keep using the shared secret until each gets its own key | ✅ Applied and deployed 2026-12-02 (cloud migration version `20261202104442`; `log-attendance` v3, `get-enrollment-job` v3, `update-enrollment-job` v4, `firmware-latest` v2, `mark-absent` v2). Each answers 401 to a missing or wrong secret and 405 to GET; no errors in the function logs. The own-key path is tested in CI (`.github/workflows/backend-tests.yml`) and against a local stack, not yet in production. `SCAN_TIME_WINDOW_ENFORCE` is not set: the time window only logs |
+| 8. Per-device keys, backend: apply migration `20261202120000_device_keys_and_scan_receipts`, then deploy all five edge functions (they now share `functions/_shared/`; `verify_jwt = false` as before). At the time devices could still use the shared secret until each got its own key | ✅ Applied and deployed 2026-12-02 (cloud migration version `20261202104442`; `log-attendance` v3, `get-enrollment-job` v3, `update-enrollment-job` v4, `firmware-latest` v2, `mark-absent` v2). Each answers 401 to a missing or wrong secret and 405 to GET; no errors in the function logs. The own-key path is tested in CI (`.github/workflows/backend-tests.yml`) and against a local stack, not yet in production. `SCAN_TIME_WINDOW_ENFORCE` was set later (step 11) |
 | 9. Per-device keys, dashboard: the Devices page's key button (set up / replace / remove a device's key) | ✅ Merged to `main` 2026-12-02, after step 8. Don't key a device until it runs firmware 1.14.0 (`SETKEY`), or its scans wait with AUTH FAIL until the key is removed |
 | 10. Firmware 1.14.0 on every device, each with its own key: flash over USB, then Devices page → **Set up key…** → `SETKEY` in the Serial Monitor (the devices aren't in classrooms yet, so this happens before they go live) | 🔶 Bench-tested on one device 2026-12-02: passed, except a duplicate scan showed `SAVED` (the verdict missed the then 4 s window: the reconnect clock sync ran before the send, and the device's own TLS handshake is 1–3 s). Fixed the same day (scans flushed before the clock sync, `CHECKING` up to 6 s, a failed send switches to `SAVED` at once, duplicates show `PRESENT` + `Already in`); re-check 7.12 and 7.14. 1 of 8 devices keyed; the rest still to flash and key |
-| 11. Switch the shared secret off: delete the `DEVICE_SHARED_SECRET` edge-function secret (no device in a classroom yet, so it can go now: the unkeyed devices get 1.14.0 and a key before going live anyway); set `SCAN_TIME_WINDOW_ENFORCE=true` (the bench scan reached the server 2.9 s after its device time). Done by hand in the Supabase dashboard (Edge Functions → Secrets). Pre-1.14 builds in the `firmware` bucket and `build/` then hold a dead secret and can be deleted at leisure | ⏳ Pending — dashboard steps |
+| 11. Switch the shared secret off: delete the `DEVICE_SHARED_SECRET` edge-function secret (no device in a classroom yet, so it can go now: the unkeyed devices get 1.14.0 and a key before going live anyway); set `SCAN_TIME_WINDOW_ENFORCE=true` (the bench scan reached the server 2.9 s after its device time). Done by hand in the Supabase dashboard (Edge Functions → Secrets). Pre-1.14 builds in the `firmware` bucket and `build/` then hold a dead secret and can be deleted at leisure | ✅ Done 2026-12-02: `DEVICE_SHARED_SECRET` deleted (the old secret now gets 401 from every function) and `SCAN_TIME_WINDOW_ENFORCE=true` set. The functions' shared-secret code path was then removed from the repo (step 12). Local `secrets.h` and `build/` deleted; pre-1.14 builds in the `firmware` bucket still to delete by hand (Storage → `firmware`) |
+| 12. Redeploy the four device functions (`log-attendance`, `get-enrollment-job`, `update-enrollment-job`, `firmware-latest`) without the removed shared-secret path | ⏳ Pending — no behaviour change: with `DEVICE_SHARED_SECRET` gone the old path can't match anything |
 
 **How the dashboard deploys:** the Vercel project `olag-attendance` is connected to this repo. **Pushing to `main` deploys to production** (`olag-attendance.vercel.app`) automatically, with the production environment variables — seen on 2026-11-01, when merging the OTA work into `main` produced a production deployment within seconds. Pushing any other branch (`oled-and-reliability`, `OLAG-hardening`) only builds a **preview**. A deployment from another branch can still be promoted by hand: in Vercel, redeploy it to Production. So treat a push to `main` as a release: anything under `frontend/` goes live. (Changes to `backend/` and `firmware/` don't — those are deployed separately, see above.)
 

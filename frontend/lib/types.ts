@@ -44,7 +44,7 @@ export type Device = {
 /**
  * A device as the Devices page lists it, with whether it has its own key.
  * Never carries the key or the full hash: keyFingerprint is the first 8 hex
- * characters of devices.secret_hash (null = the device uses the shared secret).
+ * characters of devices.secret_hash (null = no key yet).
  */
 export type DeviceWithKey = Device & {
   keyFingerprint: string | null

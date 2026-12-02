@@ -49,14 +49,14 @@ export async function updateDevice(id: string, data: DeviceFormData) {
 
 // ─── Device keys ─────────────────────────────────────────────────────────────
 //
-// A device's own key replaces the shared DEVICE_SHARED_SECRET for that device
-// (see backend/supabase/functions/_shared/auth.ts). Only the SHA-256 of the
+// Each device authenticates with its own key; there is no shared device
+// secret (see backend/supabase/functions/_shared/auth.ts). Only the SHA-256 of the
 // key is stored, in devices.secret_hash; the key itself is returned ONCE, to
 // be typed into the device over USB serial (SETKEY), and never again.
 //
-// The moment a key is set, the edge functions stop accepting the shared
-// secret for this device: until SETKEY is done on it, its scans are refused
-// with 401 and wait in its queue (the OLED shows AUTH FAIL). Nothing is lost.
+// A new key takes effect at once and replaces any previous one: until SETKEY
+// is done on the device, it shows NO KEY (none yet) or AUTH FAIL (an old
+// key) and its scans wait in its queue. Nothing is lost.
 
 export type DeviceKeyResult =
   | { error: string; key?: undefined; fingerprint?: undefined }
@@ -86,7 +86,7 @@ export async function createDeviceKey(id: string): Promise<DeviceKeyResult> {
   return { error: null, key, fingerprint: keyFingerprint(hash) }
 }
 
-/** Removes a device's own key: it goes back to the shared secret (while that is still accepted). */
+/** Removes a device's key: it can send nothing until it gets a new one. */
 export async function removeDeviceKey(id: string): Promise<{ error: string | null }> {
   await requireRole('super_admin')
   const supabase = createAdminClient()

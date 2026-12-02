@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tests per-device keys and the shared-secret fallback in the device edge
-# functions (20261202120000_device_keys_and_scan_receipts, functions/_shared/auth.ts).
+# Tests per-device keys in the device edge functions
+# (20261202120000_device_keys_and_scan_receipts, functions/_shared/auth.ts):
+# a device acts only with its own key, only for its own students and jobs,
+# and the removed shared secret opens nothing even if it is still set.
 #
 # LOCAL STACK ONLY. It refuses any API URL that isn't 127.0.0.1 / localhost.
 # GitHub Actions runs it on every push that touches backend/
@@ -29,8 +31,9 @@ case "$API" in
 esac
 [ -n "$KEY" ] || { echo "No service-role key from supabase status."; exit 1; }
 
-SHARED=$(sed -nE 's/^DEVICE_SHARED_SECRET=("?)(.*)\1\r?$/\2/p' supabase/functions/.env | tr -d '\r')
-[ -n "$SHARED" ] || { echo "No DEVICE_SHARED_SECRET in supabase/functions/.env"; exit 1; }
+# The shared-secret path was removed (2026-12-02). If an old
+# DEVICE_SHARED_SECRET is still in the env file, prove it opens nothing.
+SHARED=$(sed -nE 's/^DEVICE_SHARED_SECRET=("?)(.*)\1\r?$/\2/p' supabase/functions/.env 2>/dev/null | tr -d '\r')
 KEY_B=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
 HASH_B=$(printf '%s' "$KEY_B" | sha256sum | cut -c1-64)
 
@@ -119,8 +122,10 @@ passed_auth() { code_not_in 401 404 422; }
 echo "== log-attendance"
 call log-attendance "" "$(scan ZZTEST-A1 "$NOW")";              check "no header -> 401" code_is 401
 call log-attendance "not-the-secret" "$(scan ZZTEST-A1 "$NOW")"; check "wrong secret -> 401" code_is 401
-call log-attendance "$SHARED" "$(scan ZZTEST-A1 "$NOW")";       check "shared secret, device without key -> accepted" passed_auth
-call log-attendance "$SHARED" "$(scan ZZTEST-B1 "$NOW")";       check "shared secret, device WITH key -> 422 wrong_device" eval 'code_is 422 && body_has wrong_device'
+if [ -n "$SHARED" ]; then
+  call log-attendance "$SHARED" "$(scan ZZTEST-A1 "$NOW")";     check "old shared secret, device without key -> 401" code_is 401
+  call log-attendance "$SHARED" "$(scan ZZTEST-B1 "$NOW")";     check "old shared secret, device with key -> 401" code_is 401
+fi
 call log-attendance "$KEY_B" "$(scan ZZTEST-B1 "$NOW")";        check "own key, own student -> accepted" passed_auth
 if body_has '"logged"'; then
   SRC=$(rest GET "attendance?sid=eq.$STU_B&select=source_device_id,received_at" | field source_device_id)
@@ -134,13 +139,17 @@ else
 fi
 
 echo "== get-enrollment-job"
-call get-enrollment-job "$SHARED" '{"class_name":"Form ZZ TestB"}'; check "shared secret, device WITH key -> 401" code_is 401
-call get-enrollment-job "$SHARED" '{"class_name":"Form ZZ TestA"}'; check "shared secret, device without key -> its job" body_has "$JOB_A"
+if [ -n "$SHARED" ]; then
+  call get-enrollment-job "$SHARED" '{"class_name":"Form ZZ TestA"}'; check "old shared secret + class_name -> 401, no job" eval "code_is 401 && ! body_has $JOB_A"
+fi
+call get-enrollment-job "not-the-secret" '{"class_name":"Form ZZ TestA"}'; check "wrong secret + class_name -> 401" code_is 401
 call get-enrollment-job "$KEY_B" '{"class_name":"Form ZZ TestA"}';  check "own key gets OWN job, class_name ignored" eval "body_has $JOB_B && ! body_has $JOB_A"
 
 echo "== update-enrollment-job"
 call update-enrollment-job "$KEY_B" "{\"id\":\"$JOB_A\",\"status\":\"completed\",\"fid\":9}";  check "own key, other device's job -> 404" code_is 404
-call update-enrollment-job "$SHARED" "{\"id\":\"$JOB_B\",\"status\":\"completed\",\"fid\":9}"; check "shared secret, job of device WITH key -> 404" code_is 404
+if [ -n "$SHARED" ]; then
+  call update-enrollment-job "$SHARED" "{\"id\":\"$JOB_A\",\"status\":\"completed\",\"fid\":9}"; check "old shared secret, any job -> 401" code_is 401
+fi
 call update-enrollment-job "$KEY_B" "{\"id\":\"$JOB_B\",\"status\":\"pending\"}";              check "status other than completed/failed -> 400" code_is 400
 call update-enrollment-job "$KEY_B" "{\"id\":\"$JOB_B\",\"status\":\"completed\",\"fid\":999}"; check "fid out of range -> 400" code_is 400
 call update-enrollment-job "$KEY_B" "{\"id\":\"$JOB_B\",\"status\":\"completed\",\"fid\":5,\"student_id\":\"$STU_A\",\"finger_slot\":\"fin2\"}"

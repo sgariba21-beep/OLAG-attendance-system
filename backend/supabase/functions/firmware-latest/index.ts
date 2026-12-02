@@ -26,8 +26,8 @@ Deno.serve(async (req: Request) => {
       return json({ error: "Method not allowed" }, 405);
     }
 
-    // Authenticate the device: its own key, or the shared secret. Either may
-    // update -- a build is the same for every device. See _shared/auth.ts.
+    // Authenticate the device by its own key (any device may update -- a
+    // build is the same for every device). See _shared/auth.ts.
     if (!(await authenticateDevice(req, supabase))) {
       return json({ error: "Unauthorized" }, 401);
     }

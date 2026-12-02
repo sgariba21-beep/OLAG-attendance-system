@@ -2,20 +2,14 @@ import type { SupabaseClient } from "jsr:@supabase/supabase-js@2";
 
 // Caller authentication shared by the device-facing functions and mark-absent.
 // See 20261202120000_device_keys_and_scan_receipts.
+//
+// Every device has its OWN key (firmware >= 1.14.0 keeps it in NVS, set over
+// USB serial with SETKEY; the dashboard's Devices page creates it and stores
+// only its SHA-256 in devices.secret_hash). There is no shared device secret
+// any more: the old DEVICE_SHARED_SECRET path was removed on 2026-12-02, once
+// the secret itself had been deleted from the project.
 
 export type AuthedDevice = { id: string; form: string; class: string };
-
-/**
- * Who sent a device request:
- *   - "device": a device with its OWN key (devices.secret_hash matches). We
- *     know exactly which device it is.
- *   - "legacy": the old shared DEVICE_SHARED_SECRET. It can't say which device
- *     sent it, so callers only let it act for devices that have no key yet.
- *     Removing the DEVICE_SHARED_SECRET env var turns this path off.
- */
-export type DeviceAuth =
-  | { kind: "device"; device: AuthedDevice }
-  | { kind: "legacy" };
 
 const encoder = new TextEncoder();
 
@@ -39,13 +33,14 @@ export async function secretMatches(presented: string | null, expected: string |
 }
 
 /**
- * Identify the device behind a request's x-device-secret header.
- * Returns null when the header matches nothing (the caller answers 401).
+ * The device whose key is in the request's x-device-secret header, or null
+ * when the header matches no device (the caller answers 401). Looked up by
+ * the key's hash, so the key itself is never stored or compared.
  * Throws if the lookup itself fails, so the caller answers 500 and the device
  * keeps its payload for a retry -- a database hiccup must not look like a
  * wrong key.
  */
-export async function authenticateDevice(req: Request, supabase: SupabaseClient): Promise<DeviceAuth | null> {
+export async function authenticateDevice(req: Request, supabase: SupabaseClient): Promise<AuthedDevice | null> {
   const presented = req.headers.get("x-device-secret");
   if (!presented) return null;
 
@@ -55,10 +50,5 @@ export async function authenticateDevice(req: Request, supabase: SupabaseClient)
     .eq("secret_hash", await sha256Hex(presented))
     .maybeSingle();
   if (error) throw new Error(`device lookup failed: ${error.message}`);
-  if (device) return { kind: "device", device: device as AuthedDevice };
-
-  if (await secretMatches(presented, Deno.env.get("DEVICE_SHARED_SECRET"))) {
-    return { kind: "legacy" };
-  }
-  return null;
+  return (device as AuthedDevice | null) ?? null;
 }

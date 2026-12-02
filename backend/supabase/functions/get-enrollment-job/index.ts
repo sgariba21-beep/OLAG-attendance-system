@@ -13,50 +13,14 @@ Deno.serve(async (req: Request) => {
       return json({ error: "Method not allowed" }, 405);
     }
 
-    // Authenticate the device: its own key, or the shared secret. See _shared/auth.ts.
-    const auth = await authenticateDevice(req, supabase);
-    if (!auth) {
+    // Authenticate the device by its own key. See _shared/auth.ts. The queue
+    // served is that device's own: the class_name the firmware also sends is
+    // ignored, so a device can never take another class's jobs.
+    const device = await authenticateDevice(req, supabase);
+    if (!device) {
       return json({ error: "Unauthorized" }, 401);
     }
-
-    let parsed;
-    try {
-      parsed = await req.json();
-    } catch {
-      return json({ error: "Invalid JSON body" }, 400);
-    }
-
-    // Which device's queue to serve.
-    //   Own key: the device that holds the key. The class_name it also sends
-    //   is ignored, so it can only ever take its own jobs.
-    //   Shared secret: resolved from class_name ("form class", e.g. "Form 1 A")
-    //   as before, but only for a device that has no key yet -- a device with
-    //   its own key can't be served under the shared secret.
-    let deviceId: string;
-    if (auth.kind === "device") {
-      deviceId = auth.device.id;
-    } else {
-      const { class_name } = parsed;
-      if (!class_name) {
-        return json({ error: "Missing class_name" }, 400);
-      }
-      const { data: devices, error: deviceError } = await supabase
-        .from("devices")
-        .select("id, form, class, secret_hash");
-
-      if (deviceError) {
-        return serverError("device lookup", deviceError);
-      }
-
-      const device = devices?.find((d) => `${d.form} ${d["class"]}` === class_name);
-      if (!device) {
-        return json({ error: "Device not found" }, 404);
-      }
-      if (device.secret_hash) {
-        return json({ error: "Unauthorized" }, 401);
-      }
-      deviceId = device.id;
-    }
+    const deviceId = device.id;
 
     // Dispatch the oldest actionable job for this device: a fresh `pending`
     // one, or one stuck `in_progress` past the re-delivery timeout (the device

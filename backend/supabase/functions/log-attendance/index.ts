@@ -43,10 +43,9 @@ Deno.serve(async (req: Request) => {
       return json({ error: "Method not allowed" }, 405);
     }
 
-    // Authenticate the device: its own key, or (until every device has one)
-    // the shared secret. See _shared/auth.ts.
-    const auth = await authenticateDevice(req, supabase);
-    if (!auth) {
+    // Authenticate the device by its own key. See _shared/auth.ts.
+    const device = await authenticateDevice(req, supabase);
+    if (!device) {
       return json({ error: "Unauthorized" }, 401);
     }
 
@@ -84,7 +83,7 @@ Deno.serve(async (req: Request) => {
         enforced: ENFORCE_TIME_WINDOW,
         ahead_minutes: Math.round(aheadMs / 60000),
         scan_id,
-        device: auth.kind === "device" ? auth.device.id : "shared-secret",
+        device: device.id,
       }));
       if (ENFORCE_TIME_WINDOW) {
         return json({
@@ -113,10 +112,10 @@ Deno.serve(async (req: Request) => {
       return json({ message: `Holiday (${holiday.label}) — scan ignored`, code: "holiday" }, 200);
     }
 
-    // Look up the student by school ID, with whether their device has a key.
+    // Look up the student by school ID.
     const { data: student, error: studentError } = await supabase
       .from("students")
-      .select("id, device_id, device:device_id(secret_hash)")
+      .select("id, device_id")
       .eq("sid", sid)
       .eq("status", "active")
       .maybeSingle();
@@ -128,20 +127,14 @@ Deno.serve(async (req: Request) => {
       return json({ error: "Student not found", code: "unknown_student" }, 404);
     }
 
-    // Check 3: the scan must come from the student's own classroom device.
-    //   Own key: we know the sender, so it must be the student's device.
-    //   Shared secret: we don't know the sender, so it may only speak for
-    //   students whose device has no key yet. Once a device has its own key,
-    //   the shared secret can't log its students any more.
+    // Check 3: the scan must come from the student's own classroom device,
+    // so a key read out of one device can't log students of any other class.
     // 422, not 401/403: an old device that still holds a promoted student's
     // finger must drop that scan and carry on, not stall its whole queue.
-    const studentDeviceHasKey = Boolean(
-      (student.device as unknown as { secret_hash: string | null } | null)?.secret_hash,
-    );
-    if (auth.kind === "device" ? student.device_id !== auth.device.id : studentDeviceHasKey) {
+    if (student.device_id !== device.id) {
       return json({ error: "Student is not on this device", code: "wrong_device" }, 422);
     }
-    const sourceDeviceId = auth.kind === "device" ? auth.device.id : null;
+    const sourceDeviceId = device.id;
 
     // Find the currently active academic record
     const { data: academic, error: academicError } = await supabase
