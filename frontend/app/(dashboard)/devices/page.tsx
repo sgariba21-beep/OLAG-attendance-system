@@ -1,8 +1,9 @@
 import { createAdminClient } from '@/lib/supabase/server'
 import { requireRole } from '@/lib/supabase/dal'
+import { keyFingerprint } from '@/lib/devices'
 import { DevicesView } from './_components/devices-view'
 import { RealtimeRefresh } from '@/components/realtime-refresh'
-import type { Device } from '@/lib/types'
+import type { DeviceWithKey } from '@/lib/types'
 
 export default async function DevicesPage() {
   await requireRole('super_admin')
@@ -10,14 +11,24 @@ export default async function DevicesPage() {
 
   const { data } = await supabase
     .from('devices')
-    .select('id, form, class')
+    .select('id, form, class, secret_hash, secret_set_at')
     .order('form')
     .order('class')
+
+  // The hash stays on the server: the browser only gets its 8-character
+  // fingerprint, to compare with what the device prints.
+  const devices: DeviceWithKey[] = (data ?? []).map((d) => ({
+    id: d.id,
+    form: d.form,
+    class: d.class,
+    keyFingerprint: d.secret_hash ? keyFingerprint(d.secret_hash) : null,
+    keySetAt: d.secret_set_at ?? null,
+  }))
 
   return (
     <>
       <RealtimeRefresh />
-      <DevicesView devices={(data ?? []) as Device[]} />
+      <DevicesView devices={devices} />
     </>
   )
 }

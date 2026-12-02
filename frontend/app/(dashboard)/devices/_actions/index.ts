@@ -1,9 +1,10 @@
 'use server'
 
+import { createHash, randomBytes } from 'crypto'
 import { revalidatePath } from 'next/cache'
 import { createAdminClient } from '@/lib/supabase/server'
 import { requireRole } from '@/lib/supabase/dal'
-import { confirmsDevice, deviceLabel } from '@/lib/devices'
+import { confirmsDevice, deviceLabel, keyFingerprint } from '@/lib/devices'
 
 export type DeviceFormData = {
   form: string
@@ -41,6 +42,64 @@ export async function updateDevice(id: string, data: DeviceFormData) {
     if (error.code === '23505') return { error: 'A device with that form and class already exists.' }
     return { error: error.message }
   }
+
+  revalidatePath('/devices')
+  return { error: null }
+}
+
+// ─── Device keys ─────────────────────────────────────────────────────────────
+//
+// A device's own key replaces the shared DEVICE_SHARED_SECRET for that device
+// (see backend/supabase/functions/_shared/auth.ts). Only the SHA-256 of the
+// key is stored, in devices.secret_hash; the key itself is returned ONCE, to
+// be typed into the device over USB serial (SETKEY), and never again.
+//
+// The moment a key is set, the edge functions stop accepting the shared
+// secret for this device: until SETKEY is done on it, its scans are refused
+// with 401 and wait in its queue (the OLED shows AUTH FAIL). Nothing is lost.
+
+export type DeviceKeyResult =
+  | { error: string; key?: undefined; fingerprint?: undefined }
+  | { error: null; key: string; fingerprint: string }
+
+/** Creates (or replaces) a device's own key. Returns the key once. */
+export async function createDeviceKey(id: string): Promise<DeviceKeyResult> {
+  await requireRole('super_admin')
+  const supabase = createAdminClient()
+
+  // 32 random bytes as 64 hex characters: what the firmware's SETKEY takes
+  // and sends back as x-device-secret. The stored hash is of that hex text.
+  const key = randomBytes(32).toString('hex')
+  const hash = createHash('sha256').update(key).digest('hex')
+
+  const { data, error } = await supabase
+    .from('devices')
+    .update({ secret_hash: hash, secret_set_at: new Date().toISOString() })
+    .eq('id', id)
+    .select('id')
+    .maybeSingle()
+
+  if (error) return { error: 'Could not save the key. Nothing was changed on the device.' }
+  if (!data) return { error: 'Device not found.' }
+
+  revalidatePath('/devices')
+  return { error: null, key, fingerprint: keyFingerprint(hash) }
+}
+
+/** Removes a device's own key: it goes back to the shared secret (while that is still accepted). */
+export async function removeDeviceKey(id: string): Promise<{ error: string | null }> {
+  await requireRole('super_admin')
+  const supabase = createAdminClient()
+
+  const { data, error } = await supabase
+    .from('devices')
+    .update({ secret_hash: null, secret_set_at: null })
+    .eq('id', id)
+    .select('id')
+    .maybeSingle()
+
+  if (error) return { error: 'Could not remove the key.' }
+  if (!data) return { error: 'Device not found.' }
 
   revalidatePath('/devices')
   return { error: null }

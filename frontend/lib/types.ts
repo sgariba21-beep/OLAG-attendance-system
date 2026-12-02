@@ -41,6 +41,16 @@ export type Device = {
   class: string
 }
 
+/**
+ * A device as the Devices page lists it, with whether it has its own key.
+ * Never carries the key or the full hash: keyFingerprint is the first 8 hex
+ * characters of devices.secret_hash (null = the device uses the shared secret).
+ */
+export type DeviceWithKey = Device & {
+  keyFingerprint: string | null
+  keySetAt: string | null
+}
+
 export type AcademicTerm = {
   id: string
   term: string

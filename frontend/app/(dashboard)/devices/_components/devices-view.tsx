@@ -1,40 +1,44 @@
 'use client'
 
 import { useState } from 'react'
-import { Cpu, Pencil, Trash2 } from 'lucide-react'
+import { Cpu, KeyRound, Pencil, Trash2 } from 'lucide-react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { PageHeader } from '@/components/ui/page-header'
 import { DeviceDialog } from './device-dialog'
 import { DeleteDeviceDialog } from './delete-device-dialog'
-import type { Device } from '@/lib/types'
+import { DeviceKeyDialog } from './device-key-dialog'
+import type { DeviceWithKey } from '@/lib/types'
 
-type Props = { devices: Device[] }
+type Props = { devices: DeviceWithKey[] }
 
 export function DevicesView({ devices }: Props) {
   const [dialogOpen, setDialogOpen] = useState(false)
-  const [editing, setEditing] = useState<Device | null>(null)
-  const [deleteTarget, setDeleteTarget] = useState<Device | null>(null)
+  const [editing, setEditing] = useState<DeviceWithKey | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<DeviceWithKey | null>(null)
+  const [keyTarget, setKeyTarget] = useState<DeviceWithKey | null>(null)
   const [deletedMessage, setDeletedMessage] = useState<string | null>(null)
 
   function openAdd() { setEditing(null); setDialogOpen(true) }
-  function openEdit(device: Device) { setEditing(device); setDialogOpen(true) }
-  function openDelete(device: Device) { setDeletedMessage(null); setDeleteTarget(device) }
+  function openEdit(device: DeviceWithKey) { setEditing(device); setDialogOpen(true) }
+  function openDelete(device: DeviceWithKey) { setDeletedMessage(null); setDeleteTarget(device) }
+
+  const keyed = devices.filter((d) => d.keyFingerprint !== null).length
 
   const grouped = Object.entries(
     devices.reduce((acc, d) => {
       if (!acc[d.form]) acc[d.form] = []
       acc[d.form].push(d)
       return acc
-    }, {} as Record<string, Device[]>)
+    }, {} as Record<string, DeviceWithKey[]>)
   ).sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
 
   return (
     <div className="space-y-4">
       <PageHeader
         title="Devices"
-        subtitle={`${devices.length} device${devices.length !== 1 ? 's' : ''}`}
+        subtitle={`${devices.length} device${devices.length !== 1 ? 's' : ''} · ${keyed} with their own key`}
         actions={<Button onClick={openAdd}>Add device</Button>}
       />
 
@@ -71,6 +75,15 @@ export function DevicesView({ devices }: Props) {
                       <span className="text-sm font-medium">{d.class}</span>
                       <div className="flex items-center gap-1 shrink-0">
                         <button
+                          onClick={() => setKeyTarget(d)}
+                          title={d.keyFingerprint ? `Own key (${d.keyFingerprint})` : 'Shared secret: set up a key'}
+                          className={d.keyFingerprint
+                            ? 'text-success-foreground hover:text-foreground transition-colors p-0.5'
+                            : 'text-muted-foreground/50 hover:text-foreground transition-colors p-0.5'}
+                        >
+                          <KeyRound className="h-3.5 w-3.5" />
+                        </button>
+                        <button
                           onClick={() => openEdit(d)}
                           title="Edit"
                           className="text-muted-foreground hover:text-foreground transition-colors p-0.5"
@@ -94,6 +107,14 @@ export function DevicesView({ devices }: Props) {
       )}
 
       <DeviceDialog open={dialogOpen} onOpenChange={setDialogOpen} device={editing} />
+
+      {keyTarget && (
+        <DeviceKeyDialog
+          key={keyTarget.id}
+          device={devices.find((d) => d.id === keyTarget.id) ?? keyTarget}
+          onClose={() => setKeyTarget(null)}
+        />
+      )}
 
       {deleteTarget && (
         <DeleteDeviceDialog
