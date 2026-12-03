@@ -32,7 +32,7 @@ String CLASS_ID   = "";
 String CLASS_NAME = "";
 
 /* ========= OTA CONFIG ========= */
-#define FIRMWARE_VERSION     "1.14.0"        // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash. 1.6.0: deleting one finger deletes THAT finger's slot. 1.7.0: won't enroll over an occupied sensor slot unless approved. 1.8.0: server-reachability + heap watchdog. 1.9.0: OTA never downgrades; boot check jittered. 1.10.0: OLED -- boot splash + idle clock screen. 1.11.0: OLED scan cards with the server's verdict. 1.12.0: OLED enrollment, master-confirm and setup-portal screens. 1.13.0: OLED status screens -- offline banner, OTA progress, NO SENSOR / AUTH FAIL / NO CLASS. 1.13.1: portal can't hang on a lock held by a suspended task. 1.13.2: OTA from the private Supabase `firmware` bucket via firmware-latest (GitHub releases of the private repo were unreachable); certs.h trusts Google's roots, not just the WE1 intermediate. 1.13.3: OTA test build, no code change. 1.13.4: setup portal has a Show/Hide button on the WiFi password; the OTA check runs once the device is online, so one that boots offline checks when it connects, and an unanswered check is retried; the random wait is 0-30 s before a download instead of 0-120 s before every check. 1.14.0: no secret compiled in -- each device has its own key in NVS, set over USB serial with SETKEY (KEYINFO, CLEARKEY); NO KEY screen; scan verdicts for wrong_device / clock_ahead / too_old)
+#define FIRMWARE_VERSION     "1.15.0"        // increment this on each flash (1.2.0: SPIFFS-only scan queue, no GET fallback, permanent rejections dropped. 1.3.0: ArduinoJson v7. 1.4.0: master finger needs a confirming 2nd scan; portal idle timeout. 1.5.0: failed enrollment reports retried from flash. 1.6.0: deleting one finger deletes THAT finger's slot. 1.7.0: won't enroll over an occupied sensor slot unless approved. 1.8.0: server-reachability + heap watchdog. 1.9.0: OTA never downgrades; boot check jittered. 1.10.0: OLED -- boot splash + idle clock screen. 1.11.0: OLED scan cards with the server's verdict. 1.12.0: OLED enrollment, master-confirm and setup-portal screens. 1.13.0: OLED status screens -- offline banner, OTA progress, NO SENSOR / AUTH FAIL / NO CLASS. 1.13.1: portal can't hang on a lock held by a suspended task. 1.13.2: OTA from the private Supabase `firmware` bucket via firmware-latest (GitHub releases of the private repo were unreachable); certs.h trusts Google's roots, not just the WE1 intermediate. 1.13.3: OTA test build, no code change. 1.13.4: setup portal has a Show/Hide button on the WiFi password; the OTA check runs once the device is online, so one that boots offline checks when it connects, and an unanswered check is retried; the random wait is 0-30 s before a download instead of 0-120 s before every check. 1.14.0: no secret compiled in -- each device has its own key in NVS, set over USB serial with SETKEY (KEYINFO, CLEARKEY); NO KEY screen; scan verdicts for wrong_device / clock_ahead / too_old. 1.15.0: the setup portal's Wi-Fi password is per device, derived from its key (shown on the Devices page); setup1234 only before a key is set)
 #define FIRMWARE_LATEST_URL  "https://tvlbcknirasvtwkikkpf.supabase.co/functions/v1/firmware-latest"
 #define OTA_SETTLE_MS          10000UL              // online this long before the check: lets the reconnect flush and enrollment poll take their TLS sessions first
 #define OTA_RETRY_MS           (5UL * 60UL * 1000UL) // a check that got no answer is retried this often while online (and at once on coming back online)
@@ -67,7 +67,7 @@ String CLASS_NAME = "";
 #define FID_MAP_FILE "/fid_map.csv" // csv lines: fid,uniqueId,role,name
 #define WIFI_CREDS_FILE "/wifi_creds.json"
 #define AP_SSID         "Attendance-Setup"
-#define AP_PASS         "setup1234"
+#define AP_PASS         "setup1234"   // only until the device has a key; then setupPortalPassword()
 #define DNS_PORT        53
 #define PORTAL_IDLE_TIMEOUT_MS  (5UL * 60UL * 1000UL)  // master-opened portal closes after 5 min with no client
 #define MASTER_CONFIRM_MS       8000UL                 // second master scan must land within this window
@@ -121,6 +121,7 @@ String CLASS_NAME = "";
 #include <ArduinoJson.h>  // v7.x (the elastic JsonDocument API; v6 won't compile)
 #include <Preferences.h>  // NVS: the device key
 #include "mbedtls/sha256.h"  // key fingerprint
+#include "mbedtls/md.h"      // HMAC for the setup portal's password
 #include "certs.h"
 
 /* FreeRTOS primitives */
@@ -306,6 +307,38 @@ String keyFingerprint(const char *key) {
   char hex[9];
   for (int i = 0; i < 4; i++) snprintf(hex + 2 * i, 3, "%02x", digest[i]);
   return String(hex);
+}
+
+/* The setup portal's Wi-Fi password. With a key: 10 characters derived from
+   it, so each device has its own and only people who can open the dashboard's
+   Devices page know it (the page computes the same thing from
+   devices.secret_hash -- frontend/lib/devices-server.ts). Without a key:
+   the shared AP_PASS, which first-time setup needs (Wi-Fi comes before the
+   key). Derivation: HMAC-SHA256(key = SHA-256(device key) as lowercase hex
+   text, message = "olag-setup-portal-v1"), first 10 bytes, each mapped onto
+   an alphabet without look-alike characters. Changing it means changing
+   devices-server.ts the same way. */
+#define PORTAL_PASS_LEN 10
+String setupPortalPassword() {
+  char key[DEVICE_KEY_LEN + 1];
+  copyDeviceKey(key);
+  if (key[0] == '\0') return String(AP_PASS);
+
+  uint8_t hash[32];
+  mbedtls_sha256((const unsigned char *)key, strlen(key), hash, 0);
+  char hashHex[65];
+  for (int i = 0; i < 32; i++) snprintf(hashHex + 2 * i, 3, "%02x", hash[i]);
+
+  static const char *MSG = "olag-setup-portal-v1";
+  uint8_t mac[32];
+  mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),
+                  (const unsigned char *)hashHex, 64,
+                  (const unsigned char *)MSG, strlen(MSG), mac);
+
+  static const char *ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";  // 31, no i/l/o/0/1
+  String pass;
+  for (int i = 0; i < PORTAL_PASS_LEN; i++) pass += ALPHABET[mac[i] % 31];
+  return pass;
 }
 
 /* Exactly DEVICE_KEY_LEN lowercase hex characters? */
@@ -585,8 +618,13 @@ void startCaptivePortal() {
   WiFi.disconnect(true);
   delay(200);
   WiFi.mode(WIFI_AP);
-  WiFi.softAP(AP_SSID, AP_PASS);
+  // Per-device password once the device has a key (shown on the dashboard's
+  // Devices page); the shared AP_PASS only before that. Never printed.
+  const String apPass = setupPortalPassword();
+  WiFi.softAP(AP_SSID, apPass.c_str());
   Serial.print("Portal AP IP: "); Serial.println(WiFi.softAPIP());
+  Serial.println(hasDeviceKey() ? "Portal password: this device's own (Devices page -> key button)"
+                                : "Portal password: the default (device has no key yet)");
 
   // Takeover screen: network name and address only -- never the AP password
   // (anyone walking past can read the screen). Drawn directly: this always

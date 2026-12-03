@@ -49,6 +49,8 @@ export type Device = {
 export type DeviceWithKey = Device & {
   keyFingerprint: string | null
   keySetAt: string | null
+  /** The device's setup-portal Wi-Fi password (firmware >= 1.15.0); null = no key, so it's the default. */
+  setupPassword: string | null
 }
 
 export type AcademicTerm = {

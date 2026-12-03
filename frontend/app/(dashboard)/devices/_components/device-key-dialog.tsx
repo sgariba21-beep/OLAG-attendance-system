@@ -104,11 +104,17 @@ export function DeviceKeyDialog({ device, onClose }: Props) {
                     <dd>{formatDate(device.keySetAt)}</dd>
                   </>
                 )}
+                {device.setupPassword && (
+                  <>
+                    <dt className="text-muted-foreground">Setup Wi-Fi password</dt>
+                    <dd className="font-mono select-all">{device.setupPassword}</dd>
+                  </>
+                )}
               </dl>
             )}
             <p className="text-sm text-muted-foreground">
               {hasKey
-                ? 'Typing KEYINFO in the device’s Serial Monitor prints its fingerprint; it should match the one above.'
+                ? 'Typing KEYINFO in the device’s Serial Monitor prints its fingerprint; it should match the one above. The setup Wi-Fi password is what to type when you join Attendance-Setup after opening the device’s setup page with the master finger (firmware 1.15.0 or newer; older firmware still uses the default).'
                 : 'With its own key, a device can only log its own students, and a key copied out of one device can’t be used for any other class.'}
             </p>
             {errorAlert}

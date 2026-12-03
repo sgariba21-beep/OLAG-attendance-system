@@ -227,7 +227,7 @@ Print-ready files are in `hardware/CAD files/` (base, lid, and an outer shell fo
 ## 7. First boot and device setup
 
 1. On first boot the device has no Wi-Fi settings, so it opens its own setup network. The display shows the network name and address.
-2. On a phone, join the Wi-Fi network **`Attendance-Setup`** (password `setup1234`) and open **`192.168.4.1`** in the browser.
+2. On a phone, join the Wi-Fi network **`Attendance-Setup`** (password `setup1234` on a new device: it has no key yet) and open **`192.168.4.1`** in the browser.
 3. Fill in the form:
    - **Wi-Fi name and password** of the school network. The ESP32 only works with **2.4 GHz** networks. **Show** next to the password reveals what you've typed (firmware 1.13.4 and later); passwords are case-sensitive.
    - **Class ID**: any short label for your own reference, for example `2-SCI-1`.
@@ -241,6 +241,7 @@ Print-ready files are in `hardware/CAD files/` (base, lid, and an outer shell fo
    - `NO KEY` disappears. A test scan should say `PRESENT`.
    - The key is shown only once. If you close the page before it's entered, set up a new one. `KEYINFO` in the Serial Monitor prints the device's fingerprint later.
    - Do this before the device goes to its classroom: without a key it records scans but sends none.
+   - From now on the device's setup network (master finger twice) has its **own password**, shown on the Devices page under the key button as **Setup Wi-Fi password** (firmware 1.15.0 or newer). `setup1234` no longer opens it, so pupils who know the default can't join while a teacher has it open.
 
 **Why the class name matters:** the device fetches its enrollment jobs by this name. If it doesn't match the dashboard exactly, scans still work (they identify students by School ID), but **fingerprint enrollment jobs never reach the device**.
 
@@ -478,7 +479,7 @@ Other habits:
 | Item | Value |
 |---|---|
 | Dashboard | https://olag-attendance.vercel.app |
-| Device setup network | `Attendance-Setup`, password `setup1234`, page `192.168.4.1` |
+| Device setup network | `Attendance-Setup`, page `192.168.4.1`. Password: the device's own once it has a key (Devices → key button → **Setup Wi-Fi password**, firmware ≥ 1.15.0); `setup1234` only before that |
 | Open the setup page | Master finger, lift, master finger again within 8 seconds |
 | Setup page closes itself | After 5 minutes with nobody connected |
 | Absent marking | 15:00 Ghana time (UTC), Monday to Friday, not on holidays or outside the term |
