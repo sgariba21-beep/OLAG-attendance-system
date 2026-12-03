@@ -1,5 +1,6 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
+import { sessionExpired, withHttpOnly } from '@/lib/supabase/session-policy'
 
 export async function proxy(request: NextRequest) {
   let supabaseResponse = NextResponse.next({ request })
@@ -16,7 +17,7 @@ export async function proxy(request: NextRequest) {
           cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value))
           supabaseResponse = NextResponse.next({ request })
           cookiesToSet.forEach(({ name, value, options }) =>
-            supabaseResponse.cookies.set(name, value, options)
+            supabaseResponse.cookies.set(name, value, withHttpOnly(options))
           )
         },
       },
@@ -25,6 +26,17 @@ export async function proxy(request: NextRequest) {
 
   const { data: { user } } = await supabase.auth.getUser()
   const path = request.nextUrl.pathname
+
+  // Server-side time limit on a sign-in (session-policy.ts): end it here, so
+  // the cookies are cleared, and send the person back to the login page.
+  if (user && sessionExpired(user.last_sign_in_at)) {
+    await supabase.auth.signOut()
+    const url = new URL('/login', request.url)
+    url.searchParams.set('expired', '1')
+    const redirect = NextResponse.redirect(url)
+    supabaseResponse.cookies.getAll().forEach((c) => redirect.cookies.set(c))
+    return redirect
+  }
 
   if (!user && !path.startsWith('/login')) {
     return NextResponse.redirect(new URL('/login', request.url))

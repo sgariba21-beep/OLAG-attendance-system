@@ -195,7 +195,8 @@ Additional accounts are created through the `/users` page in the dashboard.
 | `/academic` | super_admin, admin | Academic terms (with dates) and school holidays. |
 | `/enrollment` | super_admin | Fingerprint enrollment job queue — register, delete, clearall commands sent to devices. Failed jobs show the reason in plain words; jobs the device never confirmed are re-sent (shown as "Retry N"). Enrolling into a slot that's already in use asks before overwriting. |
 | `/promotion` | super_admin, admin | Bulk year-end promotion — moves students to the next form, resets finger slots, deactivates final-year students. |
-| `/users` | super_admin | Dashboard account management — create/edit/delete accounts, assign roles. At least one super_admin must always exist. |
+| `/users` | super_admin | Dashboard account management — create/edit/delete accounts, assign roles, see each account's two-step status and reset it (lost phone). At least one super_admin must always exist. |
+| `/mfa` | super_admin, admin | Second sign-in step: set up an authenticator app (QR code) the first time, then enter its 6-digit code at each sign-in. |
 | `/unauthorized` | — | Shown when a user navigates to a page their role can't access. |
 
 ---
@@ -229,7 +230,14 @@ All five functions are deployed with `verify_jwt = false` (devices and pg_net se
 - Sessions use Supabase Auth cookies managed entirely server-side.
 - `frontend/components/session-manager.tsx` enforces a 10-minute inactivity timeout client-side.
 - A `sessionStorage` flag (`app_session_active`) guards against cross-tab session reuse — navigating to the dashboard in a new tab signs the user out.
-- Login rate-limiting: 3 failed attempts trigger a 5-minute client-side lockout (stored in `localStorage`).
+- **Two-step sign-in (TOTP) for `super_admin` and `admin`.** `verifySession()` (and `requireApiRole()`) sends such an account to `/mfa` until the session's assurance level is `aal2`. `/mfa` either sets up an authenticator (Supabase MFA `enroll`: QR code + key, confirmed with a first code) or asks for the current code (`challengeAndVerify`). Teachers don't use it. A super admin can reset another account's factors on the Accounts page (lost phone).
+- **12-hour sign-in limit, server-side.** `proxy.ts` signs out any session whose `last_sign_in_at` is over `SESSION_MAX_HOURS` (12) old and sends it to `/login?expired=1`; `verifySession()` and `requireApiRole()` refuse it too. Supabase would otherwise refresh a copied cookie indefinitely.
+- **httpOnly session cookies.** Every cookie bridge (`lib/supabase/server.ts`, `proxy.ts`, `api/signin`, `api/signout`) sets them httpOnly via `withHttpOnly()`; nothing in the browser reads them.
+- **Server-side sign-in throttle** (migration `20261203120000_signin_throttle`): `/api/signin` counts failures by email (SHA-256 only) and IP in `signin_failures`. 5 per email+IP, 10 per email, or 30 per IP within 15 minutes → `429` until the oldest is 15 minutes old. A success clears that email+IP. Error messages never say whether an email exists.
+- The login page's own 3-attempt, 5-minute lockout (`localStorage`) stays as a convenience on top.
+- New passwords: at least 12 characters with letters and digits (`passwordProblem()` in `lib/supabase/session-policy.ts`, checked on account creation).
+
+All of these rules live in `frontend/lib/supabase/session-policy.ts`.
 
 ---
 
@@ -274,6 +282,7 @@ OLAG-attendance-system/
     │   └── supabase/
     │       ├── dal.ts                           ← verifySession, requireRole, UserRole
     │       ├── api-auth.ts                      ← requireApiRole (route handlers)
+    │       ├── session-policy.ts                ← 12 h limit, MFA roles, httpOnly cookies, password rule
     │       └── server.ts                        ← createAuthClient, createAdminClient
     └── components/
         ├── sidebar.tsx                          ← desktop nav, role-filtered
@@ -365,6 +374,7 @@ Things to know:
 | 10. Firmware 1.14.0 on every device, each with its own key: flash over USB, then Devices page → **Set up key…** → `SETKEY` in the Serial Monitor (the devices aren't in classrooms yet, so this happens before they go live) | 🔶 Bench-tested on one device 2026-12-02: passed, except a duplicate scan showed `SAVED` (the verdict missed the then 4 s window: the reconnect clock sync ran before the send, and the device's own TLS handshake is 1–3 s). Fixed the same day (scans flushed before the clock sync, `CHECKING` up to 6 s, a failed send switches to `SAVED` at once, duplicates show `PRESENT` + `Already in`); re-check 7.12 and 7.14. 1 of 8 devices keyed; the rest still to flash and key |
 | 11. Switch the shared secret off: delete the `DEVICE_SHARED_SECRET` edge-function secret (no device in a classroom yet, so it can go now: the unkeyed devices get 1.14.0 and a key before going live anyway); set `SCAN_TIME_WINDOW_ENFORCE=true` (the bench scan reached the server 2.9 s after its device time). Done by hand in the Supabase dashboard (Edge Functions → Secrets). Pre-1.14 builds in the `firmware` bucket and `build/` then hold a dead secret and can be deleted at leisure | ✅ Done 2026-12-02: `DEVICE_SHARED_SECRET` deleted (the old secret now gets 401 from every function) and `SCAN_TIME_WINDOW_ENFORCE=true` set. The functions' shared-secret code path was then removed from the repo (step 12). Local `secrets.h` and `build/` deleted; pre-1.14 builds in the `firmware` bucket still to delete by hand (Storage → `firmware`) |
 | 12. Redeploy the four device functions (`log-attendance`, `get-enrollment-job`, `update-enrollment-job`, `firmware-latest`) without the removed shared-secret path | ✅ Deployed 2026-12-03 (`log-attendance` v6, `get-enrollment-job` v6, `update-enrollment-job` v7, `firmware-latest` v5; `mark-absent` unchanged). Each answers 401 to no key or a wrong key and 405 to GET; no errors in the function logs. Version numbers also step up when edge-function secrets change, without new code |
+| 13. Login hardening: apply migration `20261203120000_signin_throttle`, then merge the dashboard (two-step sign-in for admin/super_admin, 12-hour sign-in limit, httpOnly cookies, server-side sign-in throttle, 12-character passwords). Supabase Authentication → Multi-Factor → TOTP must be enabled (the default) | ⏳ Pending — tested against the local stack 2026-12-03. After the merge every admin and super admin sets up an authenticator app at their next sign-in, so have one installed first |
 
 **How the dashboard deploys:** the Vercel project `olag-attendance` is connected to this repo. **Pushing to `main` deploys to production** (`olag-attendance.vercel.app`) automatically, with the production environment variables — seen on 2026-11-01, when merging the OTA work into `main` produced a production deployment within seconds. Pushing any other branch (`oled-and-reliability`, `OLAG-hardening`) only builds a **preview**. A deployment from another branch can still be promoted by hand: in Vercel, redeploy it to Production. So treat a push to `main` as a release: anything under `frontend/` goes live. (Changes to `backend/` and `firmware/` don't — those are deployed separately, see above.)
 

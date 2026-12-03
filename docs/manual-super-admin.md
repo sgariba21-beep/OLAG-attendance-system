@@ -31,7 +31,9 @@ Other guides: [Admin manual](manual-admin.md) · [Teacher manual](manual-teacher
 
 Things to know:
 
-- **Three wrong passwords** lock sign-in on that browser for 5 minutes. The button counts down.
+- **Admin and super admin accounts sign in in two steps:** the password, then a 6-digit code from an authenticator app on your phone (for example Google Authenticator, Microsoft Authenticator or Authy). The first time, the dashboard shows a QR code to scan with the app. After that it asks for the current code at every sign-in. **Lost or new phone:** another super admin resets your two-step sign-in on the [Accounts](#accounts) page, and you set it up again.
+- **Wrong passwords:** five in a row for one account from the same place block it for 15 minutes; this is checked on the server, so a different browser doesn't help. The login page also counts down after three.
+- **A sign-in lasts 12 hours at most**, even if you keep working; then you sign in again.
 - **10 minutes without using the dashboard** signs you out automatically.
 - **Opening the dashboard in a new tab or window signs you out.** Use one tab.
 - **Sign out** is at the bottom of the left-hand menu (on a phone: **More → Sign out**).
@@ -306,7 +308,7 @@ Also add the new Form 1 students, and set the new year's first term active. The 
 
 ## Accounts
 
-The list shows each login's email, role and class. You're marked **(you)**.
+The list shows each login's email, role, class and **2-step** status: **On** (authenticator set up), **At next sign-in** (an admin or super admin who hasn't set one up yet), or **—** (teachers don't need one). You're marked **(you)**.
 
 ### Roles
 
@@ -321,14 +323,15 @@ Give each person the lowest role that covers their job.
 ### Adding an account
 
 1. **Add account**.
-2. Enter their **Email** and a **Password** (at least 8 characters). Choose the **Role**.
+2. Enter their **Email** and a **Password** (at least 12 characters, with letters and numbers). Choose the **Role**.
 3. For a teacher, pick their **Assigned class**.
-4. **Add account**. Give them the email and password; they can sign in straight away.
+4. **Add account**. Give them the email and password; they can sign in straight away. An admin or super admin is asked to set up their authenticator app at that first sign-in, so tell them to have it installed.
 
 ### Editing and deleting
 
 - **Pencil:** change the role or (for teachers) the class. The email and password can't be changed here.
 - **Bin:** delete the account. They lose access immediately. Attendance and student data aren't affected.
+- **Key** (accounts with 2-step **On**): reset their two-step sign-in, for someone who lost or replaced their phone. They set up a new authenticator at their next sign-in. Only do it when you're sure the request really comes from them.
 - You can't delete your own account, and the last super admin can't be deleted or demoted.
 
 **Passwords:** there's no way to change or reset a password in the dashboard. To give someone a new password, delete their account and add it again with the same email.

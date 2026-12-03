@@ -91,8 +91,12 @@ export function UserDialog({ open, onOpenChange, user, devices }: Props) {
                   onChange={(e) => setPassword(e.target.value)}
                   autoComplete="new-password"
                   required
-                  minLength={8}
+                  minLength={12}
                 />
+                <p className="text-xs text-muted-foreground">
+                  At least 12 characters, with letters and numbers. Admins and super admins also set up a
+                  6-digit authenticator code the first time they sign in.
+                </p>
               </div>
             </>
           )}

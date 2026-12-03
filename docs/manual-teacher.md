@@ -14,7 +14,8 @@
 
 Things to know:
 
-- **Three wrong passwords** lock sign-in on that browser for 5 minutes.
+- **Wrong passwords:** five in a row block that account for 15 minutes (the login page also counts down after three).
+- **A sign-in lasts 12 hours at most**; then you sign in again.
 - **10 minutes without using the dashboard** signs you out automatically.
 - **Opening the dashboard in a new tab or window signs you out.** Use one tab.
 - **To sign out:** on a computer, click **Sign out** at the bottom of the left-hand menu. On a phone, tap **More** in the bottom bar, then **Sign out**. Always sign out on a shared computer or phone.

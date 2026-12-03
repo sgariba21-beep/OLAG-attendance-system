@@ -30,7 +30,9 @@ Other guides: [Super admin manual](manual-super-admin.md) · [Teacher manual](ma
 
 Things to know:
 
-- **Three wrong passwords** lock sign-in on that browser for 5 minutes.
+- **Admin and super admin accounts sign in in two steps:** the password, then a 6-digit code from an authenticator app on your phone (for example Google Authenticator, Microsoft Authenticator or Authy). The first time, the dashboard shows a QR code to scan with the app. After that it asks for the current code at every sign-in. **Lost or new phone:** ask a super admin to reset your two-step sign-in; then you set it up again.
+- **Wrong passwords:** five in a row for one account from the same place block it for 15 minutes; this is checked on the server, so a different browser doesn't help. The login page also counts down after three.
+- **A sign-in lasts 12 hours at most**, even if you keep working; then you sign in again.
 - **10 minutes without using the dashboard** signs you out automatically.
 - **Opening the dashboard in a new tab or window signs you out.** Use one tab.
 - **Sign out** is at the bottom of the left-hand menu (on a phone: **More → Sign out**).

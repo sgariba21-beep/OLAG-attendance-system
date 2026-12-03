@@ -4,6 +4,7 @@ import { revalidatePath } from 'next/cache'
 import { createAdminClient } from '@/lib/supabase/server'
 import { requireRole } from '@/lib/supabase/dal'
 import type { UserRole } from '@/lib/supabase/dal'
+import { passwordProblem } from '@/lib/supabase/session-policy'
 
 export async function createUser(data: {
   email: string
@@ -12,6 +13,8 @@ export async function createUser(data: {
   assigned_class: string | null
 }) {
   await requireRole('super_admin')
+  const problem = typeof data.password === 'string' ? passwordProblem(data.password) : 'Enter a password.'
+  if (problem) return { error: `Password too weak. ${problem}` }
   const admin = createAdminClient()
 
   const { data: authData, error } = await admin.auth.admin.createUser({
@@ -83,6 +86,27 @@ export async function deleteUser(id: string) {
   const { error } = await admin.auth.admin.deleteUser(id)
 
   if (error) return { error: error.message }
+
+  revalidatePath('/users')
+  return { error: null }
+}
+
+/**
+ * Removes an account's two-step sign-in (its authenticator), for someone who
+ * lost or replaced their phone. An admin or super admin is then asked to set
+ * up a new authenticator at their next sign-in (a session already open
+ * lasts at most SESSION_MAX_HOURS).
+ */
+export async function resetUserMfa(id: string) {
+  await requireRole('super_admin')
+  const admin = createAdminClient()
+
+  const { data, error } = await admin.auth.admin.mfa.listFactors({ userId: id })
+  if (error) return { error: 'Could not read this account’s two-step sign-in.' }
+  for (const factor of data?.factors ?? []) {
+    const { error: deleteError } = await admin.auth.admin.mfa.deleteFactor({ id: factor.id, userId: id })
+    if (deleteError) return { error: 'Could not reset two-step sign-in. Try again.' }
+  }
 
   revalidatePath('/users')
   return { error: null }

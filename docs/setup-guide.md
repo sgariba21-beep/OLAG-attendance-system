@@ -177,7 +177,9 @@ Use the **same class names in every form** (`Science 1` in Form 1, 2 and 3). Yea
 
 ### 4.6 Accounts
 
-**Accounts → Add account** for each admin and teacher. Teachers need an **Assigned class**; they only see that class.
+**Accounts → Add account** for each admin and teacher. Teachers need an **Assigned class**; they only see that class. Passwords need at least 12 characters, with letters and numbers.
+
+Admins and super admins (you included) sign in in two steps: the password, then a 6-digit code from an authenticator app. The first sign-in after this feature went live shows a QR code to scan; have an app such as Google Authenticator, Microsoft Authenticator or Authy on your phone. It's on by default in Supabase (Authentication → Multi-Factor → TOTP must stay enabled).
 
 ---
 
@@ -369,6 +371,12 @@ Promotion moves every active student up one form, onto the device with the **sam
 ### 12.4 Staff accounts
 
 - **Someone leaves:** Accounts → delete their account. They lose access immediately. Their past work isn't affected.
+- **Lost or replaced phone (two-step sign-in):** another super admin uses the key button on the Accounts page to reset it; the person sets up a new authenticator at their next sign-in. If the **only** super admin loses their phone, run this in the Supabase SQL editor (with their email), then sign in and set up again:
+
+  ```sql
+  delete from auth.mfa_factors where user_id = (select id from auth.users where email = 'their@email');
+  ```
+
 - **Forgotten password:** there's no "forgot password" or "change password" option. Delete the account and create it again with a new password; the role and class are set again in the same dialog.
 - **Teacher changes class:** Accounts → edit → pick the new class.
 - At least one super admin must always exist; the dashboard won't let you delete or demote the last one.
@@ -440,6 +448,9 @@ Once a week or so:
 | Nobody marked absent today | It's a weekend, a holiday, outside the active term's dates, or no term is active. |
 | Signed out unexpectedly | 10 minutes without activity, or the dashboard was opened in a new tab or window. Sign in again. |
 | "Too many failed attempts" | Three wrong passwords lock that browser for 5 minutes. |
+| "Too many failed sign-ins. Try again in N minutes" | Five wrong passwords for one account (or ten from anywhere) block it on the server for 15 minutes. Wait, then use the right password. |
+| Sent back to the login page after a long day | A sign-in lasts 12 hours at most. Sign in again. |
+| Asked for a 6-digit code | Admin accounts use two-step sign-in: open the authenticator app and enter its current code. If codes keep failing, set the phone's time to automatic. |
 | "Access denied" | That page or action needs a different role. |
 
 ---
