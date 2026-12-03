@@ -109,3 +109,6 @@ Needs the backend from README rollout step 8 and the Devices page key button (st
 | 7.12 | Scan with the server slowed or blocked (e.g. Wi-Fi up, internet unplugged at the router) | `CHECKING`, then `SAVED` + `Sends later` (as soon as the send fails, at most ~6 s) for ~2 s; the scan goes through once the internet is back |
 | 7.13 | Scan a student who will be refused (e.g. **Wrong device**, or on a holiday) | `CHECKING`, then `NOT LOGGED` + reason stays ~4 s |
 | 7.14 | Scan the same student again after the 60 s cooldown (a duplicate for the day), including straight after reconnecting from 7.12 | `CHECKING`, then `PRESENT` + `Already in` (not `SAVED`) |
+| 7.15 | (1.15.0) With a key set, master finger twice to open the setup page; try to join `Attendance-Setup` with `setup1234` | Refused (wrong password) |
+| 7.16 | Join it with **Setup Wi-Fi password** from Devices → key button | Joins; `192.168.4.1` opens the setup page |
+| 7.17 | `CLEARKEY`, then open the setup page again | `setup1234` works again (no key = default) |

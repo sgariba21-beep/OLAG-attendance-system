@@ -369,7 +369,7 @@ The device shows `ENROLLED` and the name. `MISMATCH` means two different fingers
 ### Opening the setup page
 
 1. Scan the master finger, **lift it**, and scan it again within 8 seconds. The device shows `CONFIRM?`, then the setup screen.
-2. On a phone, join the Wi-Fi network `Attendance-Setup` (password `setup1234`) and open `192.168.4.1`.
+2. On a phone, join the Wi-Fi network `Attendance-Setup` and open `192.168.4.1`. The password is that device's own: **Devices → key button → Setup Wi-Fi password** (firmware 1.15.0 or newer). Only a device without a key, or on older firmware, uses the default `setup1234`.
 3. Change the Wi-Fi name and password, or the **Class name** (exactly as on the Devices page), and save. The device restarts.
 
 The setup page closes by itself after 5 minutes with nobody connected.

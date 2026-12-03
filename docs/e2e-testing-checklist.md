@@ -14,7 +14,7 @@ until re-tested.
 
 | # | Step | Expected Result | Pass / Fail |
 |---|---|---|---|
-| 1.1 | Power on a device with no saved WiFi credentials (fresh SPIFFS or after a factory reflash) | Device starts a captive portal AP named `Attendance-Setup` (password `setup1234`) instead of trying to connect to WiFi | ☐ Pass ☐ Fail |
+| 1.1 | Power on a device with no saved WiFi credentials (fresh SPIFFS or after a factory reflash) | Device starts a captive portal AP named `Attendance-Setup` (password `setup1234`: the device has no key yet) instead of trying to connect to WiFi | ☐ Pass ☐ Fail |
 | 1.2 | Connect a phone/laptop to `Attendance-Setup` and open the portal (auto-redirect or `192.168.4.1`) | Portal loads and accepts WiFi SSID/password + class ID input | ☐ Pass ☐ Fail |
 | 1.3 | Submit valid WiFi credentials + class ID via the portal | Device saves `wifi_creds.json` / `device_config.json` to SPIFFS, reboots, and joins the real network | ☐ Pass ☐ Fail |
 | 1.4 | Check serial monitor (115200 baud) after reboot | Device logs its loaded class ID/name and `FIRMWARE_VERSION` (currently `1.1.5`) on boot | ☐ Pass ☐ Fail |
