@@ -2,9 +2,20 @@ import { createAdminClient } from '@/lib/supabase/server'
 import { requireRole } from '@/lib/supabase/dal'
 import { AttendanceView } from './_components/attendance-view'
 import { RealtimeRefresh } from '@/components/realtime-refresh'
-import type { AttendanceRecord, SummaryAttendanceRecord, Device, AcademicTerm } from '@/lib/types'
+import { fetchAllRows } from '@/lib/supabase/fetch-all'
+import { buildStudentSummary, buildSummary, type SummaryRecord } from '@/lib/attendance-summary'
+import type { AttendanceRecord, Device, AcademicTerm } from '@/lib/types'
 
 const PAGE_SIZE = 50
+
+type StudentRow = {
+  id: string
+  sid: string
+  fullname: string
+  form: string
+  device_id: string
+  status: 'active' | 'inactive'
+}
 
 export default async function AttendancePage({
   searchParams,
@@ -29,12 +40,16 @@ export default async function AttendancePage({
 
   const supabase = createAdminClient()
 
-  const [studentsRes, devicesRes, academicRes] = await Promise.all([
-    supabase
-      .from('students')
-      .select('id, sid, fullname, form, device_id')
-      .eq('status', 'active')
-      .order('fullname'),
+  const [studentRows, devicesRes, academicRes] = await Promise.all([
+    // Inactive students too: their past attendance still counts in the totals.
+    fetchAllRows<StudentRow>((from, to) =>
+      supabase
+        .from('students')
+        .select('id, sid, fullname, form, device_id, status', { count: 'exact' })
+        .order('fullname')
+        .order('id')
+        .range(from, to)
+    ),
     supabase
       .from('devices')
       .select('id, form, class')
@@ -76,29 +91,35 @@ export default async function AttendancePage({
   if (studentIds.length > 0) query = query.in('sid', studentIds)
   if (effectiveDeviceIds.length > 0) query = query.in('device_id', effectiveDeviceIds)
 
-  // Unpaginated, same filters — the Summary tab needs totals across every matching
-  // record, not just the current page of 50.
-  let summaryQuery = supabase
-    .from('attendance')
-    .select(`
-      status,
-      student:sid(id, fullname, sid),
-      academic:academic_id(id, term, year),
-      device:device_id(id, form, class)
-    `)
+  // Same filters, every matching record rather than the current page of 50: the
+  // Summary and By student tabs need complete totals. Null if that failed.
+  const summaryPage = (from: number, to: number) => {
+    let q = supabase
+      .from('attendance')
+      .select('status, sid, academic_id, device_id', { count: 'exact' })
+      .order('id')
+      .range(from, to)
+    if (fromDate) q = q.gte('date', fromDate)
+    if (toDate) q = q.lte('date', toDate)
+    if (termId) q = q.eq('academic_id', termId)
+    if (status) q = q.eq('status', status)
+    if (studentIds.length > 0) q = q.in('sid', studentIds)
+    if (effectiveDeviceIds.length > 0) q = q.in('device_id', effectiveDeviceIds)
+    return q
+  }
 
-  if (fromDate) summaryQuery = summaryQuery.gte('date', fromDate)
-  if (toDate) summaryQuery = summaryQuery.lte('date', toDate)
-  if (termId) summaryQuery = summaryQuery.eq('academic_id', termId)
-  if (status) summaryQuery = summaryQuery.eq('status', status)
-  if (studentIds.length > 0) summaryQuery = summaryQuery.in('sid', studentIds)
-  if (effectiveDeviceIds.length > 0) summaryQuery = summaryQuery.in('device_id', effectiveDeviceIds)
-
-  const [{ data: records, count }, { data: summaryRecords }] = await Promise.all([query, summaryQuery])
+  const [{ data: records, count }, summaryRecords] = await Promise.all([
+    query,
+    effectiveDeviceIds[0] === '__no_match__' ? [] : fetchAllRows<SummaryRecord>(summaryPage),
+  ])
+  const academic = (academicRes.data ?? []) as AcademicTerm[]
+  const totalsReady = summaryRecords && studentRows && !devicesRes.error && !academicRes.error
 
   // Teachers only see students from their class: none at all when they have no
   // class, or it doesn't match one ('__no_match__' is no student's device).
-  const allStudents = studentsRes.data ?? []
+  const allStudents = (studentRows ?? [])
+    .filter((s) => s.status === 'active')
+    .map(({ id, sid, fullname, form, device_id }) => ({ id, sid, fullname, form, device_id }))
   const visibleStudents = role === 'teacher'
     ? allStudents.filter((s) => s.device_id === effectiveDeviceIds[0])
     : allStudents
@@ -108,10 +129,11 @@ export default async function AttendancePage({
       <RealtimeRefresh />
       <AttendanceView
         records={(records ?? []) as unknown as AttendanceRecord[]}
-        summaryRecords={(summaryRecords ?? []) as unknown as SummaryAttendanceRecord[]}
+        summary={totalsReady ? buildSummary(summaryRecords, allDevices, academic) : null}
+        studentSummary={totalsReady ? buildStudentSummary(summaryRecords, studentRows) : null}
         students={visibleStudents}
         devices={allDevices}
-        academic={(academicRes.data ?? []) as AcademicTerm[]}
+        academic={academic}
         filters={{ fromDate, toDate, termId, status, studentIds, deviceIds }}
         page={page}
         pageSize={PAGE_SIZE}

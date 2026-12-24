@@ -22,7 +22,8 @@ import { NativeSelect } from '@/components/ui/native-select'
 import { PageHeader } from '@/components/ui/page-header'
 import { Pagination } from '@/components/ui/pagination'
 import { MultiSelect } from './multi-select'
-import type { AttendanceRecord, SummaryAttendanceRecord, Device, AcademicTerm } from '@/lib/types'
+import type { AttendanceRecord, Device, AcademicTerm } from '@/lib/types'
+import type { StudentSummaryRow, SummaryRow } from '@/lib/attendance-summary'
 
 type StudentOption = { id: string; sid: string; fullname: string; form: string; device_id: string }
 
@@ -37,7 +38,9 @@ type Filters = {
 
 type Props = {
   records: AttendanceRecord[]
-  summaryRecords: SummaryAttendanceRecord[]
+  /** Totals over every matching record; null = they couldn't be loaded. */
+  summary: SummaryRow[] | null
+  studentSummary: StudentSummaryRow[] | null
   students: StudentOption[]
   devices: Device[]
   academic: AcademicTerm[]
@@ -70,79 +73,7 @@ function formatTime(time: string) {
   return `${h12}:${m} ${ampm}`
 }
 
-type SummaryRow = {
-  key: string
-  classLabel: string
-  term: string
-  year: string
-  present: number
-  absent: number
-  total: number
-}
-
-function buildSummary(records: SummaryAttendanceRecord[]): SummaryRow[] {
-  const map = new Map<string, SummaryRow>()
-
-  for (const r of records) {
-    const term = r.academic?.term ?? '—'
-    const year = r.academic?.year ?? '—'
-    const classLabel = r.device ? formatClass(r.device) : '—'
-    const key = `${classLabel}||${term}||${year}`
-
-    if (!map.has(key)) {
-      map.set(key, { key, classLabel, term, year, present: 0, absent: 0, total: 0 })
-    }
-    const row = map.get(key)!
-    row.total++
-    if (r.status === 'present') row.present++
-    else row.absent++
-  }
-
-  return Array.from(map.values()).sort((a, b) => {
-    if (a.year !== b.year) return b.year.localeCompare(a.year)
-    if (a.term !== b.term) return a.term.localeCompare(b.term)
-    return a.classLabel.localeCompare(b.classLabel)
-  })
-}
-
-type StudentSummaryRow = {
-  key: string
-  studentId: string
-  fullname: string
-  sid: string
-  present: number
-  absent: number
-  total: number
-}
-
-function buildStudentSummary(records: SummaryAttendanceRecord[]): StudentSummaryRow[] {
-  const map = new Map<string, StudentSummaryRow>()
-
-  for (const r of records) {
-    if (!r.student) continue
-    const key = r.student.id
-
-    if (!map.has(key)) {
-      map.set(key, {
-        key,
-        studentId: r.student.id,
-        fullname: r.student.fullname,
-        sid: r.student.sid,
-        present: 0,
-        absent: 0,
-        total: 0,
-      })
-    }
-    const row = map.get(key)!
-    row.total++
-    if (r.status === 'present') row.present++
-    else row.absent++
-  }
-
-  return Array.from(map.values()).sort((a, b) => a.fullname.localeCompare(b.fullname))
-}
-
-export function AttendanceView({ records, summaryRecords, students, devices, academic, filters, page, pageSize, totalCount, role, assignedClass }: Props) {
+export function AttendanceView({ records, summary, studentSummary, students, devices, academic, filters, page, pageSize, totalCount, role, assignedClass }: Props) {
   const isTeacher = role === 'teacher'
   const router = useRouter()
   const pathname = usePathname()
@@ -211,8 +142,6 @@ export function AttendanceView({ records, summaryRecords, students, devices, aca
   }
 
   const hasFilters = fromDate || toDate || termId || status || studentIds.length > 0 || deviceIds.length > 0
-  const summary = buildSummary(summaryRecords)
-  const studentSummary = buildStudentSummary(summaryRecords)
   const totalPages = Math.ceil(totalCount / pageSize)
 
   const studentOptions = useMemo(() => {
@@ -421,7 +350,9 @@ export function AttendanceView({ records, summaryRecords, students, devices, aca
         </TabsContent>
 
         <TabsContent value="summary" className="mt-4">
-          {summary.length === 0 ? (
+          {!summary ? (
+            <EmptyState icon={CalendarDays} message="Couldn't load the totals. Refresh the page to try again." />
+          ) : summary.length === 0 ? (
             <EmptyState
               icon={CalendarDays}
               message="No data to summarise. Add attendance records first."
@@ -465,7 +396,9 @@ export function AttendanceView({ records, summaryRecords, students, devices, aca
         </TabsContent>
 
         <TabsContent value="by-student" className="mt-4">
-          {studentSummary.length === 0 ? (
+          {!studentSummary ? (
+            <EmptyState icon={CalendarDays} message="Couldn't load the totals. Refresh the page to try again." />
+          ) : studentSummary.length === 0 ? (
             <EmptyState
               icon={CalendarDays}
               message="No data to summarise. Add attendance records first."
