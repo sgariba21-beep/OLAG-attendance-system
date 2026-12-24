@@ -7,6 +7,25 @@ const supabase = createClient(
   Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
 );
 
+type Page<T> = { data: T[] | null; error: { message: string } | null };
+
+/**
+ * Every row of a query. The API returns at most max_rows (1000) per request,
+ * without saying it cut anything off, so a plain select would silently leave
+ * out the students past that. Reads on until a page comes back empty, so it
+ * doesn't depend on what the limit is set to.
+ */
+async function fetchAll<T>(page: (from: number, to: number) => PromiseLike<Page<T>>): Promise<T[]> {
+  const PAGE = 1000;
+  const rows: T[] = [];
+  while (true) {
+    const { data, error } = await page(rows.length, rows.length + PAGE - 1);
+    if (error) throw new Error(error.message);
+    if (!data || data.length === 0) return rows;
+    rows.push(...data);
+  }
+}
+
 Deno.serve(async (req: Request) => {
   try {
     // Only allow POST requests
@@ -63,28 +82,32 @@ Deno.serve(async (req: Request) => {
     }
 
     // Get all active students
-    const { data: students, error: studentsError } = await supabase
-      .from("students")
-      .select("id, device_id")
-      .eq("status", "active");
+    const students = await fetchAll<{ id: string; device_id: string }>((from, to) =>
+      supabase
+        .from("students")
+        .select("id, device_id")
+        .eq("status", "active")
+        .order("id")
+        .range(from, to)
+    );
 
-    if (studentsError || !students || students.length === 0) {
+    if (students.length === 0) {
       return json({ error: "No active students found" }, 404);
     }
 
     // Get all students who were marked present today
-    const { data: presentRecords, error: presentError } = await supabase
-      .from("attendance")
-      .select("sid")
-      .eq("date", today)
-      .eq("status", "present");
-
-    if (presentError) {
-      return serverError("present lookup", presentError);
-    }
+    const presentRecords = await fetchAll<{ sid: string }>((from, to) =>
+      supabase
+        .from("attendance")
+        .select("sid")
+        .eq("date", today)
+        .eq("status", "present")
+        .order("id")
+        .range(from, to)
+    );
 
     // Build a set of student UUIDs who are already marked present today
-    const presentIds = new Set((presentRecords || []).map((r) => r.sid));
+    const presentIds = new Set(presentRecords.map((r) => r.sid));
 
     // Filter out students who are already present
     const absentStudents = students.filter((s) => !presentIds.has(s.id));
