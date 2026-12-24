@@ -8,10 +8,12 @@ on:
   push:
     paths:
       - "backend/**"
+      - "frontend/lib/promotion.ts"
       - ".github/workflows/backend-tests.yml"
   pull_request:
     paths:
       - "backend/**"
+      - "frontend/lib/promotion.ts"
       - ".github/workflows/backend-tests.yml"
   workflow_dispatch:
 
@@ -27,6 +29,11 @@ jobs:
         working-directory: backend
     steps:
       - uses: actions/checkout@v4
+
+      # 24: test-promotion.mjs imports a .ts file
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
 
       - uses: supabase/setup-cli@v1
         with:
@@ -63,6 +70,9 @@ jobs:
 
       - name: mark-absent reaches every student (over 1000)
         run: node scripts/test-mark-absent.mjs
+
+      - name: Promotion moves everyone once, or nobody
+        run: node scripts/test-promotion.mjs
 
       - name: Function log (on failure)
         if: failure()

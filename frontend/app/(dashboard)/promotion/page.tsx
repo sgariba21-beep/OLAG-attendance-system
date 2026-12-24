@@ -1,5 +1,7 @@
 import { createAdminClient } from '@/lib/supabase/server'
 import { requireRole } from '@/lib/supabase/dal'
+import { fetchAllRows } from '@/lib/supabase/fetch-all'
+import { planPromotion, sortForms, type PromotableStudent } from '@/lib/promotion'
 import { RealtimeRefresh } from '@/components/realtime-refresh'
 import { PromotionView } from './_components/promotion-view'
 
@@ -24,12 +26,16 @@ export default async function PromotionPage() {
   await requireRole('super_admin', 'admin')
   const supabase = createAdminClient()
 
-  const [studentsRes, devicesRes] = await Promise.all([
-    supabase
-      .from('students')
-      .select('id, sid, fullname, form, device_id, device:device_id(form, class)')
-      .eq('status', 'active')
-      .order('fullname'),
+  const [students, devicesRes] = await Promise.all([
+    fetchAllRows<PromotableStudent>((from, to) =>
+      supabase
+        .from('students')
+        .select('id, sid, fullname, form, device_id, fin1, fin2', { count: 'exact' })
+        .eq('status', 'active')
+        .order('fullname')
+        .order('id')
+        .range(from, to)
+    ),
     supabase
       .from('devices')
       .select('id, form, class')
@@ -37,41 +43,21 @@ export default async function PromotionPage() {
       .order('class'),
   ])
 
-  const students = studentsRes.data ?? []
-  const devices = devicesRes.data ?? []
-
-  // Sorted form sequence (natural numeric: Form 1 → Form 2 → Form 3)
-  const sortedForms = [...new Set(devices.map((d) => d.form))].sort((a, b) =>
-    a.localeCompare(b, undefined, { numeric: true })
-  )
-
-  // Fast lookup: "Form 2|A" → device id
-  const deviceByKey = new Map<string, string>()
-  for (const d of devices) {
-    deviceByKey.set(`${d.form}|${d['class']}`, d.id)
+  // Never preview part of the school as if it were all of it.
+  if (!students || devicesRes.error) {
+    return <PromotionView groups={[]} totalActive={0} loadFailed />
   }
 
   // Group students by current form
   const groupMap = new Map<string, PromotionGroup>()
 
-  for (const s of students) {
-    const device = s.device as unknown as { form: string; class: string } | null
-    if (!device) continue
-
-    const idx = sortedForms.indexOf(s.form)
-    if (idx === -1) continue // unknown form — skip
-
-    const toForm = idx === sortedForms.length - 1 ? null : sortedForms[idx + 1]
-    const targetDeviceId = toForm
-      ? (deviceByKey.get(`${toForm}|${device['class']}`) ?? null)
-      : null  // deactivating — no device needed
-
+  for (const { student: s, fromClass, toForm, targetDeviceId } of planPromotion(students, devicesRes.data)) {
     const ps: PromotionStudent = {
       id: s.id,
       sid: s.sid,
       fullname: s.fullname,
       fromForm: s.form,
-      fromClass: device['class'],
+      fromClass,
       toForm,
       targetDeviceId,
     }
@@ -90,7 +76,7 @@ export default async function PromotionPage() {
   }
 
   // Return groups in sorted form order
-  const groups: PromotionGroup[] = sortedForms
+  const groups: PromotionGroup[] = sortForms(devicesRes.data)
     .map((f) => groupMap.get(f))
     .filter((g): g is PromotionGroup => g !== undefined)
 

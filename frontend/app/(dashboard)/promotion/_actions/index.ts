@@ -3,6 +3,8 @@
 import { revalidatePath } from 'next/cache'
 import { createAdminClient } from '@/lib/supabase/server'
 import { requireRole } from '@/lib/supabase/dal'
+import { fetchAllRows } from '@/lib/supabase/fetch-all'
+import { planPromotion, promotionRows, type PromotableStudent } from '@/lib/promotion'
 
 /**
  * Applies promotion to every active student:
@@ -11,87 +13,39 @@ import { requireRole } from '@/lib/supabase/dal'
  *   - No matching next-form device → skipped (shown as warning in preview)
  *
  * Finger slots are reset to 0 because the student is moving to a new physical sensor.
+ * All in one write: either everyone moves or nobody does (see promotionRows).
  */
 export async function applyPromotion() {
   await requireRole('super_admin', 'admin')
   const supabase = createAdminClient()
+  const failed = (error: string) => ({ error, promoted: 0, deactivated: 0 })
 
   // Fresh data — never trust client-passed lists for destructive operations
-  const [studentsRes, devicesRes] = await Promise.all([
-    supabase
-      .from('students')
-      .select('id, form, device_id, device:device_id(form, class)')
-      .eq('status', 'active'),
-    supabase
-      .from('devices')
-      .select('id, form, class'),
+  const [students, devicesRes] = await Promise.all([
+    fetchAllRows<PromotableStudent>((from, to) =>
+      supabase
+        .from('students')
+        .select('id, sid, fullname, form, device_id, fin1, fin2', { count: 'exact' })
+        .eq('status', 'active')
+        .order('id')
+        .range(from, to)
+    ),
+    supabase.from('devices').select('id, form, class'),
   ])
+  if (!students || devicesRes.error) return failed('Could not load every student. Nothing was changed. Try again.')
 
-  if (studentsRes.error || devicesRes.error) {
-    return { error: 'Failed to load data.', promoted: 0, deactivated: 0 }
-  }
+  const rows = promotionRows(planPromotion(students, devicesRes.data))
+  if (rows.length === 0) return failed('No students can be promoted.')
 
-  const devices = devicesRes.data ?? []
-
-  // Sorted form sequence (natural numeric order: Form 1, Form 2, Form 3 …)
-  const sortedForms = [...new Set(devices.map((d) => d.form))].sort((a, b) =>
-    a.localeCompare(b, undefined, { numeric: true })
-  )
-
-  // Fast lookup: "Form 2|A" → device id
-  const deviceByKey = new Map<string, string>()
-  for (const d of devices) {
-    deviceByKey.set(`${d.form}|${d['class']}`, d.id)
-  }
-
-  const toPromote: { id: string; nextForm: string; nextDeviceId: string }[] = []
-  const toDeactivate: string[] = []
-
-  for (const s of studentsRes.data ?? []) {
-    const device = s.device as unknown as { form: string; class: string } | null
-    if (!device) continue
-
-    const idx = sortedForms.indexOf(s.form)
-    if (idx === -1) continue // unrecognised form — skip
-
-    if (idx === sortedForms.length - 1) {
-      // Final form → deactivate
-      toDeactivate.push(s.id)
-    } else {
-      const nextForm = sortedForms[idx + 1]
-      const nextDeviceId = deviceByKey.get(`${nextForm}|${device['class']}`)
-      if (nextDeviceId) {
-        toPromote.push({ id: s.id, nextForm, nextDeviceId })
-      }
-      // No matching device → skip (admin saw this warning in preview)
-    }
-  }
-
-  // Batch updates (individual rows — fine for school-scale data)
-  const errors: string[] = []
-
-  for (const p of toPromote) {
-    const { error } = await supabase
-      .from('students')
-      .update({ form: p.nextForm, device_id: p.nextDeviceId, fin1: 0, fin2: 0 })
-      .eq('id', p.id)
-    if (error) errors.push(error.message)
-  }
-
-  if (toDeactivate.length > 0) {
-    const { error } = await supabase
-      .from('students')
-      .update({ status: 'inactive' })
-      .in('id', toDeactivate)
-    if (error) errors.push(error.message)
+  const { error } = await supabase.from('students').upsert(rows, { onConflict: 'id' })
+  if (error) {
+    console.error(`applyPromotion: ${error.message}`)
+    return failed('Could not apply the promotion. Reload this page and check the numbers before trying again.')
   }
 
   revalidatePath('/students')
   revalidatePath('/promotion')
 
-  if (errors.length > 0) {
-    return { error: `Completed with errors: ${errors[0]}`, promoted: toPromote.length, deactivated: toDeactivate.length }
-  }
-
-  return { error: null, promoted: toPromote.length, deactivated: toDeactivate.length }
+  const deactivated = rows.filter((r) => r.status === 'inactive').length
+  return { error: null, promoted: rows.length - deactivated, deactivated }
 }

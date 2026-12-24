@@ -17,9 +17,11 @@ const UNMATCHED_PREVIEW = 15
 type Props = {
   groups: PromotionGroup[]
   totalActive: number
+  /** The student list couldn't be read in full, so there's nothing safe to show. */
+  loadFailed?: boolean
 }
 
-export function PromotionView({ groups, totalActive }: Props) {
+export function PromotionView({ groups, totalActive, loadFailed }: Props) {
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [loading, setLoading] = useState(false)
   const [result, setResult] = useState<{ promoted: number; deactivated: number } | null>(null)
@@ -95,6 +97,17 @@ export function PromotionView({ groups, totalActive }: Props) {
             {result.deactivated > 0 && `, ${result.deactivated} deactivated`}.
             Fingerprint slots have been cleared — re-enroll students on their new class device.
           </AlertDescription>
+        </Alert>
+      </div>
+    )
+  }
+
+  if (loadFailed) {
+    return (
+      <div className="space-y-4">
+        <PageHeader title="Promotion" />
+        <Alert variant="error">
+          <AlertDescription>Couldn&apos;t load every student. Nothing was changed. Refresh the page to try again.</AlertDescription>
         </Alert>
       </div>
     )
