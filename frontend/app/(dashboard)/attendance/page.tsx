@@ -96,9 +96,10 @@ export default async function AttendancePage({
 
   const [{ data: records, count }, { data: summaryRecords }] = await Promise.all([query, summaryQuery])
 
-  // Teachers only see students from their class
+  // Teachers only see students from their class: none at all when they have no
+  // class, or it doesn't match one ('__no_match__' is no student's device).
   const allStudents = studentsRes.data ?? []
-  const visibleStudents = role === 'teacher' && effectiveDeviceIds[0] !== '__no_match__'
+  const visibleStudents = role === 'teacher'
     ? allStudents.filter((s) => s.device_id === effectiveDeviceIds[0])
     : allStudents
 

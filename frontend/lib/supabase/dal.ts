@@ -14,7 +14,9 @@ export type UserRole = 'super_admin' | 'admin' | 'teacher'
 export const getSignedInAccount = cache(async () => {
   const supabase = await createAuthClient()
   const { data: { user }, error } = await supabase.auth.getUser()
-  if (error || !user || sessionExpired(user.last_sign_in_at)) return null
+  if (error || !user) return null
+  const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
+  if (sessionExpired(aal?.currentAuthenticationMethods)) return null
 
   const { data: profile } = await createAdminClient()
     .from('profiles')
@@ -23,7 +25,6 @@ export const getSignedInAccount = cache(async () => {
     .single()
   if (!profile || !profile.role) return null
 
-  const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
   return {
     supabase,
     user,
@@ -43,7 +44,8 @@ export const verifySession = cache(async () => {
   }
   // The proxy normally ends an over-age sign-in before a page renders; this
   // covers anything that reaches here without passing through it.
-  if (sessionExpired(user!.last_sign_in_at)) {
+  const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
+  if (sessionExpired(aal?.currentAuthenticationMethods)) {
     redirect('/login')
   }
 
@@ -64,11 +66,8 @@ export const verifySession = cache(async () => {
   // Admins and super admins need the second step (a code from their
   // authenticator app) in this session before anything else; /mfa sets it up
   // the first time and asks for the code after that.
-  if (roleNeedsMfa(role)) {
-    const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
-    if (aal?.currentLevel !== 'aal2') {
-      redirect('/mfa')
-    }
+  if (roleNeedsMfa(role) && aal?.currentLevel !== 'aal2') {
+    redirect('/mfa')
   }
 
   return { user: user!, role, assignedClass }

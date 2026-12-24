@@ -28,9 +28,13 @@ export async function proxy(request: NextRequest) {
   const path = request.nextUrl.pathname
 
   // Server-side time limit on a sign-in (session-policy.ts): end it here, so
-  // the cookies are cleared, and send the person back to the login page.
-  if (user && sessionExpired(user.last_sign_in_at)) {
-    await supabase.auth.signOut()
+  // the cookies are cleared, and send the person back to the login page. Only
+  // this session ('local'): the account may have a newer one open elsewhere.
+  const { data: aal } = user
+    ? await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
+    : { data: null }
+  if (user && sessionExpired(aal?.currentAuthenticationMethods)) {
+    await supabase.auth.signOut({ scope: 'local' })
     const url = new URL('/login', request.url)
     url.searchParams.set('expired', '1')
     const redirect = NextResponse.redirect(url)

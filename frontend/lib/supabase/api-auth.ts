@@ -20,7 +20,11 @@ type ApiAuthResult =
 export async function requireApiRole(...roles: UserRole[]): Promise<ApiAuthResult> {
   const authClient = await createAuthClient()
   const { data: { user }, error } = await authClient.auth.getUser()
-  if (error || !user || sessionExpired(user.last_sign_in_at)) {
+  if (error || !user) {
+    return { ok: false, response: new Response('Unauthorized', { status: 401 }) }
+  }
+  const { data: aal } = await authClient.auth.mfa.getAuthenticatorAssuranceLevel()
+  if (sessionExpired(aal?.currentAuthenticationMethods)) {
     return { ok: false, response: new Response('Unauthorized', { status: 401 }) }
   }
 
@@ -36,11 +40,8 @@ export async function requireApiRole(...roles: UserRole[]): Promise<ApiAuthResul
   }
   // Same two-step rule as verifySession(): an admin who hasn't entered their
   // authenticator code in this session gets nothing.
-  if (roleNeedsMfa(role)) {
-    const { data: aal } = await authClient.auth.mfa.getAuthenticatorAssuranceLevel()
-    if (aal?.currentLevel !== 'aal2') {
-      return { ok: false, response: new Response('Forbidden', { status: 403 }) }
-    }
+  if (roleNeedsMfa(role) && aal?.currentLevel !== 'aal2') {
+    return { ok: false, response: new Response('Forbidden', { status: 403 }) }
   }
 
   return { ok: true, userId: user.id, role }
