@@ -7,17 +7,31 @@ import type { UserRole } from './dal'
  * A sign-in lasts at most this long, whatever the browser does. Supabase keeps
  * refreshing a session for as long as its cookie survives, so a copied cookie
  * (or a shared computer someone forgot to sign out of) would otherwise work
- * for weeks. Counted from the last password sign-in, which a token refresh
- * doesn't change. The 10-minute idle sign-out in session-manager.tsx still
- * runs in the browser on top of this.
+ * for weeks. The 10-minute idle sign-out in session-manager.tsx still runs in
+ * the browser on top of this.
  */
 export const SESSION_MAX_HOURS = 12
 
-export function sessionExpired(lastSignInAt: string | null | undefined, now = Date.now()): boolean {
-  if (!lastSignInAt) return false
-  const signedIn = Date.parse(lastSignInAt)
-  if (Number.isNaN(signedIn)) return false
-  return now - signedIn > SESSION_MAX_HOURS * 60 * 60 * 1000
+type AuthMethods = readonly (string | { method: string; timestamp: number })[] | null | undefined
+
+/**
+ * Is THIS session older than SESSION_MAX_HOURS? Takes the session token's
+ * `amr` claim (getAuthenticatorAssuranceLevel().currentAuthenticationMethods):
+ * when each sign-in step was passed in this session. A token refresh doesn't
+ * change it, and a sign-in somewhere else doesn't touch it -- unlike the
+ * account's last_sign_in_at, which every new sign-in moves forward, renewing
+ * a copied cookie along with it. Counted from the earliest step (the
+ * password), so entering the authenticator code doesn't restart the clock.
+ *
+ * Call it only after getUser() has accepted the token. No usable time in the
+ * token counts as expired: signing in again is the safe answer.
+ */
+export function sessionExpired(methods: AuthMethods, now = Date.now()): boolean {
+  const times = (methods ?? [])
+    .map((m) => (typeof m === 'string' ? NaN : Number(m.timestamp)))
+    .filter((t) => Number.isFinite(t) && t > 0)
+  if (times.length === 0) return true
+  return now - Math.min(...times) * 1000 > SESSION_MAX_HOURS * 60 * 60 * 1000
 }
 
 /**

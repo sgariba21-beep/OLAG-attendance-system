@@ -61,6 +61,9 @@ jobs:
       - name: Device auth tests
         run: bash scripts/test-device-auth.sh
 
+      - name: mark-absent reaches every student (over 1000)
+        run: node scripts/test-mark-absent.mjs
+
       - name: Function log (on failure)
         if: failure()
         run: tail -n 80 "$RUNNER_TEMP/functions.log" || true
